@@ -8,10 +8,13 @@ Rectangle {
 
     readonly property var rows: [
         ["P / H / E / L", qsTr("Pen, highlighter, eraser, lasso")],
+        ["L (again)", qsTr("Switch freeform / rectangle lasso")],
         ["1 – 5", qsTr("Pick a color")],
         ["Ctrl+Z", qsTr("Undo")],
         ["Ctrl+Shift+Z / Ctrl+Y", qsTr("Redo")],
         ["Delete", qsTr("Delete selection")],
+        ["Ctrl+D", qsTr("Duplicate selection")],
+        ["Esc", qsTr("Deselect")],
         ["Ctrl+= / Ctrl+-", qsTr("Zoom in and out")],
         ["Ctrl+0", qsTr("Fit width")],
         ["Ctrl+O", qsTr("Open PDF or notebook")],

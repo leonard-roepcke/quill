@@ -27,6 +27,14 @@ private slots:
     void canvas_shows_pdf_raster();
     void canvas_live_ink_renders_mid_stroke();
     void canvas_every_tool_previews_mid_gesture();
+    void triangulation_covers_concave_polygons();
+    void canvas_hold_snaps_shape();
+    void canvas_no_hold_keeps_raw_stroke();
+    void canvas_scribble_fills_closed_stroke();
+    void canvas_rect_lasso_selects();
+    void canvas_duplicate_selection_is_one_undo_step();
+    void canvas_selection_rect_follows_view();
+    void canvas_fill_renders_pixels();
     void benchmark_tessellation();
     void benchmark_page_render();
 };

@@ -18,6 +18,7 @@
         <file alias="MnTooltip.qml">MnTooltip.qml</file>
         <file alias="MnSegmented.qml">MnSegmented.qml</file>
         <file alias="Toast.qml">Toast.qml</file>
+        <file alias="SelectionBar.qml">SelectionBar.qml</file>
         <file alias="fonts/Outfit-Regular.ttf">fonts/Outfit-Regular.ttf</file>
         <file alias="fonts/Outfit-Medium.ttf">fonts/Outfit-Medium.ttf</file>
         <file alias="fonts/Outfit-SemiBold.ttf">fonts/Outfit-SemiBold.ttf</file>

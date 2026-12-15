@@ -10,6 +10,7 @@ Rectangle {
         pen: "M4 20 L8 19 L19 8 L16 5 L5 16 Z M14 7 L17 10",
         highlighter: "M7 13 L14 6 L18 10 L11 17 Z M7 13 L5 19 L11 17 M4 21 H20",
         eraser: "M4 15 L12 7 L18 13 L12 19 H8 Z M8 11 L14 17 M12 19 H20",
+        lassoRect: "M4 5 H8 M11 5 H13 M16 5 H20 V9 M20 12 V14 M20 17 V20 H16 M13 20 H11 M8 20 H4 V17 M4 14 V12 M4 9 V5",
         lasso: "M12 4 C18 4 21 7 21 10 C21 13 17 15 12 15 C7 15 3 13 3 10 C3 7 6 4 12 4 Z M8 15 C6 17 7 20 10 20",
         undo: "M9 6 L4 11 L9 16 M4 11 H15 C18 11 20 13 20 16 V18",
         redo: "M15 6 L20 11 L15 16 M20 11 H9 C6 11 4 13 4 16 V18",
@@ -53,6 +54,22 @@ Rectangle {
                     active: bar.editor.tool === index
                     onClicked: bar.editor.tool = index
                 }
+            }
+        }
+        ToolbarDivider { visible: bar.editor.tool === 3 }
+        MnSegmented {
+            visible: bar.editor.tool === 3
+            BarButton {
+                iconPath: bar.icons.lasso
+                tip: qsTr("Freeform lasso (L)")
+                active: bar.editor.lassoMode === 0
+                onClicked: bar.editor.lassoMode = 0
+            }
+            BarButton {
+                iconPath: bar.icons.lassoRect
+                tip: qsTr("Rectangle select (L)")
+                active: bar.editor.lassoMode === 1
+                onClicked: bar.editor.lassoMode = 1
             }
         }
         ToolbarDivider { visible: bar.editor.usesColor }

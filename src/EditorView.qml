@@ -4,6 +4,7 @@ import Quill 1.0
 Item {
     id: editor
     property int tool: 0
+    property int lassoMode: 0
     property var colorIndexes: [0, 0, 0, 0]
     property var widthIndexes: [1, 1, 1, 1]
     readonly property var palettes: [
@@ -22,6 +23,7 @@ Item {
     readonly property color color: usesColor ? swatches[colorIndex] : "#111111"
     readonly property real penWidth: usesWidth ? widths[widthIndex] : 1
     readonly property int currentPage: canvas.currentPage
+    readonly property bool hasSelection: canvas.hasSelection
 
     function selectColor(index) {
         if (!usesColor || index < 0 || index >= swatches.length)
@@ -50,6 +52,14 @@ Item {
 
     function fitWidth() { canvas.fitWidth() }
     function deleteSelection() { canvas.deleteSelection() }
+    function duplicateSelection() { canvas.duplicateSelection() }
+    function clearSelection() { canvas.clearSelection() }
+    function selectLasso() {
+        if (tool === 3)
+            lassoMode = 1 - lassoMode
+        else
+            tool = 3
+    }
 
     Rectangle {
         anchors.fill: parent
@@ -61,6 +71,7 @@ Item {
         anchors.fill: parent
         store: backend.store
         tool: editor.tool
+        lassoMode: editor.lassoMode
         color: editor.color
         penWidth: editor.penWidth
         accentColor: Mn.accent
@@ -74,7 +85,17 @@ Item {
         }
     }
 
+    SelectionBar {
+        target: canvas.selectionRect
+        topLimit: toolbar.y + toolbar.height + Mn.s2
+        visible: canvas.hasSelection
+        onDuplicateRequested: canvas.duplicateSelection()
+        onDeleteRequested: canvas.deleteSelection()
+        onDeselectRequested: canvas.clearSelection()
+    }
+
     FloatingToolbar {
+        id: toolbar
         editor: editor
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.top: parent.top

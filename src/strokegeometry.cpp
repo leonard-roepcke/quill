@@ -86,6 +86,161 @@ bool finite_point(const InkPoint& point)
     return std::isfinite(point.x) && std::isfinite(point.y);
 }
 
+constexpr float min_ring_spacing = 0.05f;
+constexpr double degenerate_turn = 1e-9;
+
+struct EarRing {
+    std::vector<InkVertex> ring;
+    std::vector<int> prev;
+    std::vector<int> next;
+    int remaining = 0;
+    std::vector<InkVertex> triangles;
+};
+
+double turn_of(InkVertex origin, InkVertex first, InkVertex second)
+{
+    return (static_cast<double>(first.x) - origin.x) * (static_cast<double>(second.y) - origin.y)
+        - (static_cast<double>(first.y) - origin.y) * (static_cast<double>(second.x) - origin.x);
+}
+
+double ring_area(const std::vector<InkVertex>& ring)
+{
+    double twice = 0;
+    for (std::size_t i = 0; i < ring.size(); ++i) {
+        const InkVertex& from = ring[i];
+        const InkVertex& to = ring[(i + 1) % ring.size()];
+        twice += static_cast<double>(from.x) * to.y - static_cast<double>(to.x) * from.y;
+    }
+    return twice / 2.0;
+}
+
+bool same_vertex(InkVertex first, InkVertex second)
+{
+    return first.x == second.x && first.y == second.y;
+}
+
+bool far_enough(InkVertex first, InkVertex second)
+{
+    return std::hypot(first.x - second.x, first.y - second.y) >= min_ring_spacing;
+}
+
+std::vector<InkVertex> cleaned_ring(const std::vector<InkPoint>& outline)
+{
+    std::vector<InkVertex> ring;
+    ring.reserve(outline.size());
+    for (const InkPoint& point : outline) {
+        const InkVertex vertex {point.x, point.y};
+        if (finite_point(point) && (ring.empty() || far_enough(ring.back(), vertex)))
+            ring.push_back(vertex);
+    }
+    while (ring.size() > 1 && !far_enough(ring.front(), ring.back()))
+        ring.pop_back();
+    if (ring_area(ring) < 0)
+        std::reverse(ring.begin(), ring.end());
+    return ring;
+}
+
+EarRing make_ear_ring(std::vector<InkVertex> ring)
+{
+    EarRing ears;
+    const int count = static_cast<int>(ring.size());
+    ears.ring = std::move(ring);
+    ears.remaining = count;
+    ears.prev.resize(static_cast<std::size_t>(count));
+    ears.next.resize(static_cast<std::size_t>(count));
+    for (int i = 0; i < count; ++i) {
+        ears.prev[static_cast<std::size_t>(i)] = (i + count - 1) % count;
+        ears.next[static_cast<std::size_t>(i)] = (i + 1) % count;
+    }
+    ears.triangles.reserve(static_cast<std::size_t>(std::max(count - 2, 0)) * 3);
+    return ears;
+}
+
+InkVertex ring_at(const EarRing& ears, int index)
+{
+    return ears.ring[static_cast<std::size_t>(index)];
+}
+
+double turn_at(const EarRing& ears, int index)
+{
+    return turn_of(ring_at(ears, ears.prev[static_cast<std::size_t>(index)]), ring_at(ears, index),
+        ring_at(ears, ears.next[static_cast<std::size_t>(index)]));
+}
+
+bool inside_triangle(InkVertex point, InkVertex first, InkVertex second, InkVertex third)
+{
+    return turn_of(first, second, point) >= 0 && turn_of(second, third, point) >= 0 && turn_of(third, first, point) >= 0;
+}
+
+bool is_ear(const EarRing& ears, int index)
+{
+    if (turn_at(ears, index) <= degenerate_turn)
+        return false;
+    const int before = ears.prev[static_cast<std::size_t>(index)];
+    const int after = ears.next[static_cast<std::size_t>(index)];
+    const InkVertex first = ring_at(ears, before);
+    const InkVertex second = ring_at(ears, index);
+    const InkVertex third = ring_at(ears, after);
+    for (int probe = ears.next[static_cast<std::size_t>(after)]; probe != before; probe = ears.next[static_cast<std::size_t>(probe)]) {
+        const InkVertex point = ring_at(ears, probe);
+        if (same_vertex(point, first) || same_vertex(point, second) || same_vertex(point, third))
+            continue;
+        if (inside_triangle(point, first, second, third))
+            return false;
+    }
+    return true;
+}
+
+EarRing clipped(EarRing ears, int index, bool keep)
+{
+    const int before = ears.prev[static_cast<std::size_t>(index)];
+    const int after = ears.next[static_cast<std::size_t>(index)];
+    if (keep)
+        ears.triangles.insert(ears.triangles.end(), {ring_at(ears, before), ring_at(ears, index), ring_at(ears, after)});
+    ears.next[static_cast<std::size_t>(before)] = after;
+    ears.prev[static_cast<std::size_t>(after)] = before;
+    --ears.remaining;
+    return ears;
+}
+
+int convex_after(const EarRing& ears, int start)
+{
+    int index = start;
+    for (int step = 0; step < ears.remaining; ++step) {
+        if (turn_at(ears, index) > degenerate_turn)
+            return index;
+        index = ears.next[static_cast<std::size_t>(index)];
+    }
+    return -1;
+}
+
+EarRing clip_all(EarRing ears)
+{
+    int current = 0;
+    int misses = 0;
+    while (ears.remaining > 3) {
+        const int after = ears.next[static_cast<std::size_t>(current)];
+        if (std::abs(turn_at(ears, current)) <= degenerate_turn || is_ear(ears, current)) {
+            ears = clipped(std::move(ears), current, std::abs(turn_at(ears, current)) > degenerate_turn);
+            current = after;
+            misses = 0;
+            continue;
+        }
+        current = after;
+        if (++misses <= ears.remaining)
+            continue;
+        const int forced = convex_after(ears, current);
+        if (forced < 0)
+            return ears;
+        current = ears.next[static_cast<std::size_t>(forced)];
+        ears = clipped(std::move(ears), forced, true);
+        misses = 0;
+    }
+    if (ears.remaining == 3 && std::abs(turn_at(ears, current)) > degenerate_turn)
+        ears = clipped(std::move(ears), current, true);
+    return ears;
+}
+
 std::uint64_t mix_hash(std::uint64_t hash, std::uint64_t value)
 {
     hash ^= value + 0x9e3779b97f4a7c15ULL + (hash << 6) + (hash >> 2);
@@ -204,7 +359,34 @@ std::vector<InkVertex> tessellate_points(const std::vector<InkPoint>& points, co
 
 std::vector<InkVertex> tessellate_stroke(const Stroke& stroke)
 {
+    if (stroke.kind == StrokeKind::Fill)
+        return triangulate_polygon(stroke.points);
     return tessellate_points(stroke.points, style_of(stroke));
+}
+
+std::vector<InkVertex> triangulate_polygon(const std::vector<InkPoint>& outline)
+{
+    std::vector<InkVertex> ring = cleaned_ring(outline);
+    if (ring.size() < 3)
+        return {};
+    return clip_all(make_ear_ring(std::move(ring))).triangles;
+}
+
+double polygon_area(const std::vector<InkPoint>& outline)
+{
+    std::vector<InkVertex> ring;
+    ring.reserve(outline.size());
+    for (const InkPoint& point : outline)
+        ring.push_back({point.x, point.y});
+    return std::abs(ring_area(ring));
+}
+
+double triangles_area(const std::vector<InkVertex>& triangles)
+{
+    double area = 0;
+    for (std::size_t i = 0; i + 2 < triangles.size(); i += 3)
+        area += std::abs(turn_of(triangles[i], triangles[i + 1], triangles[i + 2])) / 2.0;
+    return area;
 }
 
 PageLayout layout_pages(const std::vector<QSizeF>& sizes_pt, double zoom, double viewport_width)

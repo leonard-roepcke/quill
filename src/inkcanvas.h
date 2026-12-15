@@ -19,6 +19,8 @@ class QTabletEvent;
 class CanvasNode;
 
 enum class PointerRole { Draw, Erase };
+enum class LiveMode { Ink, Shape, Fill };
+enum class LassoMode { Freeform, Rectangle };
 
 struct LiveStroke {
     bool active = false;
@@ -29,6 +31,9 @@ struct LiveStroke {
     TessTail tail;
     std::vector<InkVertex> vertices;
     std::vector<InkVertex> cap;
+    LiveMode mode = LiveMode::Ink;
+    bool flash = false;
+    QPointF hold_anchor;
 };
 
 struct EraseGesture {
@@ -42,6 +47,7 @@ struct EraseGesture {
 struct LassoGesture {
     bool active = false;
     int page = -1;
+    LassoMode mode = LassoMode::Freeform;
     std::vector<QPointF> points;
 };
 
@@ -95,6 +101,8 @@ class InkCanvas : public QQuickItem {
     Q_PROPERTY(qreal contentHeight READ content_height NOTIFY contentHeightChanged)
     Q_PROPERTY(int currentPage READ current_page NOTIFY currentPageChanged)
     Q_PROPERTY(bool hasSelection READ has_selection NOTIFY hasSelectionChanged)
+    Q_PROPERTY(QRectF selectionRect READ selection_rect NOTIFY selectionRectChanged)
+    Q_PROPERTY(int lassoMode READ lasso_mode WRITE set_lasso_mode NOTIFY lassoModeChanged)
     Q_PROPERTY(QColor accentColor READ accent_color WRITE set_accent_color NOTIFY accentColorChanged)
 public:
     explicit InkCanvas(QQuickItem* parent = nullptr);
@@ -117,6 +125,9 @@ public:
     qreal content_height() const;
     int current_page() const;
     bool has_selection() const;
+    QRectF selection_rect() const;
+    int lasso_mode() const;
+    void set_lasso_mode(int mode);
     QColor accent_color() const;
     void set_accent_color(const QColor& color);
     const PageLayout& page_layout() const;
@@ -124,6 +135,7 @@ public:
 
     Q_INVOKABLE void scrollToPage(int page);
     Q_INVOKABLE void deleteSelection();
+    Q_INVOKABLE void duplicateSelection();
     Q_INVOKABLE void clearSelection();
     Q_INVOKABLE void fitWidth();
     Q_INVOKABLE void zoomBy(qreal factor, QPointF anchor);
@@ -139,6 +151,8 @@ signals:
     void contentHeightChanged();
     void currentPageChanged();
     void hasSelectionChanged();
+    void selectionRectChanged();
+    void lassoModeChanged();
     void accentColorChanged();
 
 protected:
@@ -169,6 +183,10 @@ private:
     void stroke_begin_inplace(int page, QPointF page_point, float pressure);
     void stroke_extend_inplace(QPointF page_point, float pressure);
     void stroke_commit_inplace();
+    void hold_track_inplace(QPointF item_point);
+    void hold_elapsed_inplace();
+    void snap_live_inplace(LiveMode mode, Stroke stroke);
+    void flash_done_inplace();
     void erase_begin_inplace(int page, QPointF page_point);
     void erase_extend_inplace(QPointF item_point);
     void erase_commit_inplace();
@@ -178,6 +196,8 @@ private:
     void drag_extend_inplace(QPointF page_point);
     void drag_commit_inplace();
     void set_selection_inplace(Selection selection);
+    QRectF selection_item_rect() const;
+    void refresh_selection_rect_inplace();
 
     void touch_update_inplace(const QList<QEventPoint>& points);
     void touch_end_inplace();
@@ -226,7 +246,11 @@ private:
     LiveStroke m_live;
     EraseGesture m_erase;
     LassoGesture m_lasso;
+    LassoMode m_lasso_mode = LassoMode::Freeform;
     Selection m_selection;
+    QRectF m_selection_rect;
+    QTimer m_hold_timer;
+    QTimer m_flash_timer;
     std::uint64_t m_overlay_generation = 0;
     TouchGesture m_touch;
     QPointF m_flick_velocity;

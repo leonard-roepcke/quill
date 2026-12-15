@@ -39,6 +39,9 @@ TessStep tessellate_append(TessTail tail, const InkPoint& point, const TessStyle
 std::vector<InkVertex> tessellate_cap(const TessTail& tail, const TessStyle& style);
 std::vector<InkVertex> tessellate_points(const std::vector<InkPoint>& points, const TessStyle& style);
 std::vector<InkVertex> tessellate_stroke(const Stroke& stroke);
+std::vector<InkVertex> triangulate_polygon(const std::vector<InkPoint>& outline);
+double polygon_area(const std::vector<InkPoint>& outline);
+double triangles_area(const std::vector<InkVertex>& triangles);
 
 struct PageLayout {
     std::vector<QRectF> rects;

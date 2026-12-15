@@ -44,5 +44,13 @@
   "Cannot write %1: %2": "%1 kann nicht geschrieben werden: %2",
   "Cannot save %1: %2": "%1 kann nicht gespeichert werden: %2",
   "The document has no file to save to.": "Das Dokument hat keine Datei zum Speichern.",
-  "Keyboard shortcuts": "Tastenkürzel"
+  "Keyboard shortcuts": "Tastenkürzel",
+  "Duplicate (Ctrl+D)": "Duplizieren (Strg+D)",
+  "Delete (Del)": "Löschen (Entf)",
+  "Deselect (Esc)": "Auswahl aufheben (Esc)",
+  "Freeform lasso (L)": "Freihand-Lasso (L)",
+  "Rectangle select (L)": "Rechteckauswahl (L)",
+  "Switch freeform / rectangle lasso": "Freihand- / Rechteck-Lasso wechseln",
+  "Duplicate selection": "Auswahl duplizieren",
+  "Deselect": "Auswahl aufheben"
 }
