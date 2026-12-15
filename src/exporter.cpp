@@ -60,6 +60,39 @@ std::string strokes_of_kind(const std::vector<Stroke>& strokes, StrokeKind kind)
     return ops;
 }
 
+std::uint32_t alpha_of(const Stroke& stroke)
+{
+    return stroke.argb >> 24;
+}
+
+std::string alpha_state_name(std::uint32_t alpha)
+{
+    return std::format("QuillA{}", alpha);
+}
+
+std::string fill_strokes(const std::vector<Stroke>& strokes)
+{
+    std::string ops;
+    for (const Stroke& stroke : strokes) {
+        if (stroke.kind != StrokeKind::Fill || alpha_of(stroke) == 0)
+            continue;
+        const std::string body = color_operator(stroke.argb) + polygon_fill(stroke_outline(stroke));
+        ops += alpha_of(stroke) == 0xff ? body : std::format("q /{} gs\n{}Q\n", alpha_state_name(alpha_of(stroke)), body);
+    }
+    return ops;
+}
+
+std::vector<std::uint32_t> fill_alphas(const Page& page)
+{
+    std::vector<std::uint32_t> alphas;
+    for (const Stroke& stroke : page.strokes) {
+        const std::uint32_t alpha = alpha_of(stroke);
+        if (stroke.kind == StrokeKind::Fill && alpha != 0xff && std::ranges::find(alphas, alpha) == alphas.end())
+            alphas.push_back(alpha);
+    }
+    return alphas;
+}
+
 std::string template_content(const Page& page)
 {
     const std::vector<QLineF> lines = template_lines(page.page_template, QSizeF(page.width_pt, page.height_pt));
@@ -74,14 +107,15 @@ std::string template_content(const Page& page)
 std::string page_overlay(const Page& page, const QTransform& model_to_pdf)
 {
     const std::string highlights = strokes_of_kind(page.strokes, StrokeKind::Highlighter);
+    const std::string fills = fill_strokes(page.strokes);
     const std::string ink = strokes_of_kind(page.strokes, StrokeKind::Pen);
     const std::string lines = page.pdf_index < 0 ? template_content(page) : std::string();
-    if (highlights.empty() && ink.empty() && lines.empty())
+    if (highlights.empty() && fills.empty() && ink.empty() && lines.empty())
         return {};
     std::string ops = "q\n" + matrix_operator(model_to_pdf) + lines;
     if (!highlights.empty())
         ops += std::format("q /{} gs\n{}Q\n", highlighter_state, highlights);
-    return ops + ink + "Q\n";
+    return ops + fills + ink + "Q\n";
 }
 
 QTransform to_qtransform(fz_matrix matrix)
@@ -89,16 +123,24 @@ QTransform to_qtransform(fz_matrix matrix)
     return QTransform(matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f);
 }
 
-void add_highlighter_state_inplace(fz_context* ctx, pdf_obj* resources)
+pdf_obj* add_alpha_state_inplace(fz_context* ctx, pdf_obj* states, const char* name, double alpha)
+{
+    pdf_obj* state = pdf_dict_puts_dict(ctx, states, name, 4);
+    pdf_dict_put(ctx, state, PDF_NAME(Type), PDF_NAME(ExtGState));
+    pdf_dict_put_real(ctx, state, PDF_NAME(ca), alpha);
+    pdf_dict_put_real(ctx, state, PDF_NAME(CA), alpha);
+    return state;
+}
+
+void add_graphics_states_inplace(fz_context* ctx, pdf_obj* resources, const std::vector<std::uint32_t>& fill_alphas)
 {
     pdf_obj* states = pdf_dict_get(ctx, resources, PDF_NAME(ExtGState));
     if (states == nullptr)
         states = pdf_dict_put_dict(ctx, resources, PDF_NAME(ExtGState), 1);
-    pdf_obj* state = pdf_dict_puts_dict(ctx, states, highlighter_state, 4);
-    pdf_dict_put(ctx, state, PDF_NAME(Type), PDF_NAME(ExtGState));
-    pdf_dict_put_real(ctx, state, PDF_NAME(ca), highlighter_alpha);
-    pdf_dict_put_real(ctx, state, PDF_NAME(CA), highlighter_alpha);
-    pdf_dict_put(ctx, state, PDF_NAME(BM), PDF_NAME(Multiply));
+    pdf_obj* highlighter = add_alpha_state_inplace(ctx, states, highlighter_state, highlighter_alpha);
+    pdf_dict_put(ctx, highlighter, PDF_NAME(BM), PDF_NAME(Multiply));
+    for (const std::uint32_t alpha : fill_alphas)
+        add_alpha_state_inplace(ctx, states, alpha_state_name(alpha).c_str(), alpha / 255.0);
 }
 
 std::optional<BufferPtr> buffer_from(fz_context* ctx, const std::string& data)
@@ -123,7 +165,7 @@ std::optional<QString> append_blank_page(fz_context* ctx, pdf_document* out, con
     pdf_obj* raw_page = nullptr;
     const auto error = fz_guarded(ctx, [&] {
         raw_resources = pdf_new_dict(ctx, out, 1);
-        add_highlighter_state_inplace(ctx, raw_resources);
+        add_graphics_states_inplace(ctx, raw_resources, fill_alphas(page));
         raw_page = pdf_add_page(ctx, out, mediabox, 0, raw_resources, contents->get());
         pdf_insert_page(ctx, out, -1, raw_page);
     });
@@ -149,10 +191,16 @@ std::optional<QTransform> source_model_to_pdf(fz_context* ctx, pdf_document* sou
     return to_qtransform(fz_concat(model_to_device, fz_invert_matrix(ctm)));
 }
 
-void wrap_contents_inplace(fz_context* ctx, pdf_document* out, pdf_obj* page_object, pdf_obj* contents, fz_buffer* prefix, fz_buffer* suffix)
+struct Wrapping {
+    fz_buffer* prefix = nullptr;
+    fz_buffer* suffix = nullptr;
+    std::vector<std::uint32_t> fill_alphas;
+};
+
+void wrap_contents_inplace(fz_context* ctx, pdf_document* out, pdf_obj* page_object, pdf_obj* contents, const Wrapping& wrapping)
 {
     pdf_obj* original = pdf_dict_get(ctx, page_object, PDF_NAME(Contents));
-    pdf_array_push_drop(ctx, contents, pdf_add_stream(ctx, out, prefix, nullptr, 0));
+    pdf_array_push_drop(ctx, contents, pdf_add_stream(ctx, out, wrapping.prefix, nullptr, 0));
     if (pdf_is_array(ctx, original)) {
         const int count = pdf_array_len(ctx, original);
         for (int i = 0; i < count; ++i)
@@ -160,25 +208,25 @@ void wrap_contents_inplace(fz_context* ctx, pdf_document* out, pdf_obj* page_obj
     } else if (original != nullptr) {
         pdf_array_push(ctx, contents, original);
     }
-    pdf_array_push_drop(ctx, contents, pdf_add_stream(ctx, out, suffix, nullptr, 0));
+    pdf_array_push_drop(ctx, contents, pdf_add_stream(ctx, out, wrapping.suffix, nullptr, 0));
     pdf_dict_put(ctx, page_object, PDF_NAME(Contents), contents);
     pdf_obj* resources = pdf_dict_get_inheritable(ctx, page_object, PDF_NAME(Resources));
     if (resources == nullptr)
         resources = pdf_dict_put_dict(ctx, page_object, PDF_NAME(Resources), 1);
-    add_highlighter_state_inplace(ctx, resources);
+    add_graphics_states_inplace(ctx, resources, wrapping.fill_alphas);
 }
 
-std::optional<QString> overlay_grafted_page(fz_context* ctx, pdf_document* out, int out_index, const std::string& overlay)
+std::optional<QString> overlay_grafted_page(fz_context* ctx, pdf_document* out, int out_index, const Page& page, const QTransform& model_to_pdf)
 {
     const std::optional<BufferPtr> prefix = buffer_from(ctx, "q\n");
-    const std::optional<BufferPtr> suffix = buffer_from(ctx, "Q\n" + overlay);
+    const std::optional<BufferPtr> suffix = buffer_from(ctx, "Q\n" + page_overlay(page, model_to_pdf));
     if (!prefix || !suffix)
         return QStringLiteral("out of memory");
     pdf_obj* raw_contents = nullptr;
     const auto error = fz_guarded(ctx, [&] {
         pdf_obj* page_object = pdf_lookup_page_obj(ctx, out, out_index);
         raw_contents = pdf_new_array(ctx, out, 3);
-        wrap_contents_inplace(ctx, out, page_object, raw_contents, prefix->get(), suffix->get());
+        wrap_contents_inplace(ctx, out, page_object, raw_contents, {prefix->get(), suffix->get(), fill_alphas(page)});
     });
     const auto contents = fz_own<pdf_drop_obj>(ctx, raw_contents);
     return error;
@@ -198,7 +246,7 @@ std::optional<QString> append_source_page(fz_context* ctx, pdf_document* out, pd
     const std::optional<QTransform> model_to_pdf = source_model_to_pdf(ctx, source, page.pdf_index);
     if (!model_to_pdf)
         return QStringLiteral("cannot load source page %1").arg(page.pdf_index + 1);
-    return overlay_grafted_page(ctx, out, out_index, page_overlay(page, *model_to_pdf));
+    return overlay_grafted_page(ctx, out, out_index, page, *model_to_pdf);
 }
 
 bool needs_source(const Document& document)

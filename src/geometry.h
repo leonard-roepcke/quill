@@ -16,4 +16,6 @@ std::vector<std::uint64_t> strokes_hit_by_segment(const std::vector<Stroke>& str
 double fraction_inside(const Stroke& stroke, const QPolygonF& lasso);
 std::vector<std::uint64_t> strokes_in_lasso(const std::vector<Stroke>& strokes, const QPolygonF& lasso,
     double min_fraction = 0.5);
+std::vector<std::uint64_t> strokes_in_rect(const std::vector<Stroke>& strokes, const QRectF& rect,
+    double min_fraction = 0.5);
 QRectF selection_bounds(const std::vector<Stroke>& strokes, const std::vector<std::uint64_t>& ids);

@@ -59,6 +59,18 @@ std::vector<std::pair<std::size_t, Stroke>> indexed_strokes(const std::vector<St
     return entries;
 }
 
+std::vector<Stroke> shifted_copies(const std::vector<Stroke>& strokes, const std::vector<std::uint64_t>& ids, QPointF offset_pt)
+{
+    std::vector<Stroke> copies;
+    for (const auto& stroke : strokes)
+        if (contains_id(ids, stroke.id))
+            copies.push_back(stroke);
+    std::vector<std::uint64_t> copy_ids;
+    for (const auto& copy : copies)
+        copy_ids.push_back(copy.id);
+    return shift_strokes(std::move(copies), copy_ids, offset_pt);
+}
+
 bool has_page(const Document& document, int page)
 {
     return page >= 0 && page < static_cast<int>(document.pages.size());
@@ -234,6 +246,34 @@ std::uint64_t DocumentStore::add_stroke_inplace(int page, Stroke stroke)
     command.strokes.emplace_back(m_document.pages[static_cast<std::size_t>(page)].strokes.size(), std::move(stroke));
     record_inplace(std::move(command));
     return id;
+}
+
+std::vector<std::uint64_t> DocumentStore::add_strokes_inplace(int page, std::vector<Stroke> strokes)
+{
+    std::erase_if(strokes, [](const Stroke& stroke) { return stroke.points.empty(); });
+    if (!valid_page(page) || strokes.empty())
+        return {};
+    const std::size_t base = m_document.pages[static_cast<std::size_t>(page)].strokes.size();
+    Command command;
+    command.kind = Command::Kind::AddStrokes;
+    command.page = page;
+    std::vector<std::uint64_t> ids;
+    for (auto& stroke : strokes) {
+        stroke.id = m_document.next_stroke_id++;
+        ids.push_back(stroke.id);
+        command.strokes.emplace_back(base + command.strokes.size(), std::move(stroke));
+    }
+    record_inplace(std::move(command));
+    return ids;
+}
+
+std::vector<std::uint64_t> DocumentStore::duplicate_strokes_inplace(int page, const std::vector<std::uint64_t>& ids,
+    QPointF offset_pt)
+{
+    if (!valid_page(page))
+        return {};
+    const auto& strokes = m_document.pages[static_cast<std::size_t>(page)].strokes;
+    return add_strokes_inplace(page, shifted_copies(strokes, ids, offset_pt));
 }
 
 void DocumentStore::remove_strokes_inplace(int page, const std::vector<std::uint64_t>& ids)

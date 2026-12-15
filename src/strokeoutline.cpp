@@ -93,10 +93,21 @@ std::vector<QPointF> outline_of(const std::vector<Sample>& samples)
     return append(std::move(outline), arc(first.position, first.half_width, angle_of(-normal_at(samples, 0)), -std::numbers::pi, cap_segments));
 }
 
+std::vector<QPointF> fill_outline(const Stroke& stroke)
+{
+    std::vector<QPointF> outline;
+    outline.reserve(stroke.points.size());
+    for (const InkPoint& point : stroke.points)
+        outline.emplace_back(point.x, point.y);
+    return outline;
+}
+
 }
 
 std::vector<QPointF> stroke_outline(const Stroke& stroke)
 {
+    if (stroke.kind == StrokeKind::Fill)
+        return fill_outline(stroke);
     const std::vector<Sample> samples = samples_of(stroke);
     if (samples.empty())
         return {};

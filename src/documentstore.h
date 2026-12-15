@@ -36,6 +36,8 @@ public:
     void reset_inplace(Document document);
     std::uint64_t add_stroke_inplace(int page, Stroke stroke);
     void remove_strokes_inplace(int page, const std::vector<std::uint64_t>& ids);
+    std::vector<std::uint64_t> add_strokes_inplace(int page, std::vector<Stroke> strokes);
+    std::vector<std::uint64_t> duplicate_strokes_inplace(int page, const std::vector<std::uint64_t>& ids, QPointF offset_pt);
     void move_strokes_inplace(int page, const std::vector<std::uint64_t>& ids, QPointF delta_pt);
     void set_autosave_delay_inplace(int milliseconds);
     Q_INVOKABLE void insertBlankPage(int after_page, int page_template);

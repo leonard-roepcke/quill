@@ -29,6 +29,28 @@ QRectF segment_bounds(QPointF start, QPointF end, double radius)
     return QRectF(start, end).normalized().adjusted(-reach, -reach, reach, reach);
 }
 
+QPolygonF polygon_of(const Stroke& stroke)
+{
+    QPolygonF polygon;
+    polygon.reserve(qsizetype(stroke.points.size()));
+    for (const auto& point : stroke.points)
+        polygon.append(to_qpoint(point));
+    return polygon;
+}
+
+bool fill_hit_by_segment(const Stroke& stroke, QPointF start, QPointF end, double radius)
+{
+    const QPolygonF polygon = polygon_of(stroke);
+    if (polygon.containsPoint(start, Qt::OddEvenFill) || polygon.containsPoint(end, Qt::OddEvenFill))
+        return true;
+    for (qsizetype i = 0; i < polygon.size(); ++i) {
+        const QPointF next = polygon[(i + 1) % polygon.size()];
+        if (segment_segment_distance(polygon[i], next, start, end) <= radius)
+            return true;
+    }
+    return false;
+}
+
 }
 
 QRectF stroke_bounds(const Stroke& stroke)
@@ -45,7 +67,7 @@ QRectF stroke_bounds(const Stroke& stroke)
         top = std::min(top, double(point.y));
         bottom = std::max(bottom, double(point.y));
     }
-    const double half = std::max(stroke.width / 2.0, 0.01);
+    const double half = stroke.kind == StrokeKind::Fill ? 0.01 : std::max(stroke.width / 2.0, 0.01);
     return QRectF(QPointF(left, top), QPointF(right, bottom)).adjusted(-half, -half, half, half);
 }
 
@@ -76,6 +98,8 @@ bool stroke_hit_by_segment(const Stroke& stroke, QPointF start, QPointF end, dou
     const double reach = radius + stroke.width / 2.0;
     if (!stroke_bounds(stroke).intersects(segment_bounds(start, end, radius)))
         return false;
+    if (stroke.kind == StrokeKind::Fill && stroke.points.size() >= 3)
+        return fill_hit_by_segment(stroke, start, end, radius);
     if (stroke.points.size() == 1)
         return point_segment_distance(to_qpoint(stroke.points.front()), start, end) <= reach;
     for (std::size_t i = 1; i < stroke.points.size(); ++i) {
@@ -117,6 +141,23 @@ std::vector<std::uint64_t> strokes_in_lasso(const std::vector<Stroke>& strokes, 
         if (!lasso_bounds.intersects(stroke_bounds(stroke)))
             continue;
         if (fraction_inside(stroke, lasso) >= min_fraction)
+            selected.push_back(stroke.id);
+    }
+    return selected;
+}
+
+std::vector<std::uint64_t> strokes_in_rect(const std::vector<Stroke>& strokes, const QRectF& rect, double min_fraction)
+{
+    std::vector<std::uint64_t> selected;
+    const QRectF area = rect.normalized();
+    if (area.isEmpty())
+        return selected;
+    for (const auto& stroke : strokes) {
+        if (stroke.points.empty() || !area.intersects(stroke_bounds(stroke)))
+            continue;
+        const auto inside = std::count_if(stroke.points.begin(), stroke.points.end(),
+            [&area](const InkPoint& point) { return area.contains(to_qpoint(point)); });
+        if (double(inside) / double(stroke.points.size()) >= min_fraction)
             selected.push_back(stroke.id);
     }
     return selected;

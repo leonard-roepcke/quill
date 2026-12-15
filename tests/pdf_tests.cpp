@@ -333,3 +333,41 @@ void PdfTests::export_refuses_to_overwrite_source()
     QVERIFY(export_pdf(missing_page, fixture.out_path).has_value());
     QVERIFY(!QFile::exists(fixture.out_path));
 }
+
+void PdfTests::outline_of_fill_is_its_polygon()
+{
+    Stroke fill;
+    fill.kind = StrokeKind::Fill;
+    fill.width = 30;
+    fill.points = {{0, 0, 1}, {10, 0, 1}, {10, 10, 1}};
+    const std::vector<QPointF> expected{{0, 0}, {10, 0}, {10, 10}};
+    QCOMPARE(stroke_outline(fill), expected);
+}
+
+void PdfTests::export_draws_fills_under_ink()
+{
+    const Fixture fixture;
+    QVERIFY(fixture.ready);
+    Stroke opaque;
+    opaque.kind = StrokeKind::Fill;
+    opaque.argb = 0xffff0000;
+    opaque.points = {{100, 100, 1}, {200, 100, 1}, {200, 200, 1}, {100, 200, 1}};
+    Stroke translucent = opaque;
+    translucent.argb = 0x800000ff;
+    translucent.points = {{300, 100, 1}, {400, 100, 1}, {400, 200, 1}, {300, 200, 1}};
+    const Stroke ink = line_stroke({90, 150}, {210, 150}, StrokeKind::Pen, 0xff000000, 6);
+    Document document = sample_document(fixture.pdf_path);
+    document.pages[1].strokes = {ink, opaque, translucent};
+    document.pages[0].strokes.push_back(translucent);
+    QVERIFY(!export_pdf(document, fixture.out_path));
+    const QImage blank = render_pdf_page(fixture.out_path, 1, 1.0f);
+    const QRgb red = blank.pixel(150, 120);
+    QVERIFY(qRed(red) > 230 && qGreen(red) < 30 && qBlue(red) < 30);
+    QVERIFY(darkest_gray_near(blank, {150, 150}) < 40);
+    const QRgb blended = blank.pixel(350, 150);
+    QVERIFY(qBlue(blended) > 230 && qRed(blended) > 100 && qRed(blended) < 160);
+    QCOMPARE(qGray(blank.pixel(250, 150)), 255);
+    const QImage source = render_pdf_page(fixture.out_path, 0, 1.0f);
+    const QRgb source_blended = source.pixel(350, 150);
+    QVERIFY(qBlue(source_blended) > 230 && qRed(source_blended) > 100 && qRed(source_blended) < 160);
+}

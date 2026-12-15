@@ -6,7 +6,7 @@
 
 enum class Tool { Pen, Highlighter, Eraser, Lasso };
 enum class PageTemplate { Blank, Lined, Grid };
-enum class StrokeKind { Pen, Highlighter };
+enum class StrokeKind { Pen, Highlighter, Fill };
 
 struct InkPoint {
     float x = 0;

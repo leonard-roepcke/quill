@@ -39,11 +39,33 @@ PageTemplate template_from_name(const QString& name)
     return PageTemplate::Blank;
 }
 
+QString kind_name(StrokeKind kind)
+{
+    switch (kind) {
+    case StrokeKind::Highlighter:
+        return "highlighter";
+    case StrokeKind::Fill:
+        return "fill";
+    case StrokeKind::Pen:
+        break;
+    }
+    return "pen";
+}
+
+StrokeKind kind_from_name(const QString& name)
+{
+    if (name == "highlighter")
+        return StrokeKind::Highlighter;
+    if (name == "fill")
+        return StrokeKind::Fill;
+    return StrokeKind::Pen;
+}
+
 QJsonObject stroke_to_json(const Stroke& stroke)
 {
     return {
         { "id", static_cast<double>(stroke.id) },
-        { "kind", stroke.kind == StrokeKind::Highlighter ? "highlighter" : "pen" },
+        { "kind", kind_name(stroke.kind) },
         { "argb", static_cast<double>(stroke.argb) },
         { "width", stroke.width },
         { "points", QString::fromLatin1(encode_points(stroke.points)) },
@@ -54,7 +76,7 @@ Stroke stroke_from_json(const QJsonObject& object)
 {
     Stroke stroke;
     stroke.id = static_cast<std::uint64_t>(object.value("id").toDouble());
-    stroke.kind = object.value("kind").toString() == "highlighter" ? StrokeKind::Highlighter : StrokeKind::Pen;
+    stroke.kind = kind_from_name(object.value("kind").toString());
     stroke.argb = static_cast<std::uint32_t>(object.value("argb").toDouble(0xff000000));
     stroke.width = static_cast<float>(object.value("width").toDouble(1.5));
     stroke.points = decode_points(object.value("points").toString().toLatin1());
