@@ -22,6 +22,7 @@ void configure_rendering()
         qputenv("QSG_RENDER_LOOP", "threaded");
     QSurfaceFormat format = QSurfaceFormat::defaultFormat();
     format.setSwapInterval(1);
+    format.setSamples(4);
     QSurfaceFormat::setDefaultFormat(format);
 }
 
