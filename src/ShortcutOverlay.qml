@@ -1,11 +1,9 @@
 import QtQuick
-import QtQuick.Controls
-import QtQuick.Controls.Material
 import QtQuick.Layouts
 
 Rectangle {
     id: overlay
-    color: "#cc0e0e10"
+    color: Mn.backdrop
     signal dismissed()
 
     readonly property var rows: [
@@ -23,34 +21,83 @@ Rectangle {
         ["Q / Ctrl+Q", qsTr("Quit")]
     ]
 
+    opacity: visible ? 1 : 0
+    Behavior on opacity { NumberAnimation { duration: Mn.med; easing.type: Easing.Bezier; easing.bezierCurve: Mn.ease } }
+
     MouseArea {
         anchors.fill: parent
         onClicked: overlay.dismissed()
     }
 
-    Rectangle {
-        anchors.centerIn: parent
-        width: grid.implicitWidth + 48
-        height: grid.implicitHeight + 48
-        radius: theme.radius
-        color: "#1b1b1f"
-        border.color: "#2c2c32"
+    MnShadow {
+        anchors.fill: box
+        radius: Mn.rLg
+    }
 
-        GridLayout {
-            id: grid
-            anchors.centerIn: parent
-            columns: 2
-            columnSpacing: 24
-            rowSpacing: 8
-            Repeater {
-                model: overlay.rows.length * 2
-                Label {
-                    required property int index
-                    readonly property var row: overlay.rows[Math.floor(index / 2)]
-                    text: row[index % 2]
-                    color: index % 2 === 0 ? theme.accent : "#e0e0e0"
-                    font.pixelSize: 14
-                    font.family: index % 2 === 0 ? "monospace" : Qt.application.font.family
+    Rectangle {
+        id: box
+        anchors.centerIn: parent
+        anchors.verticalCenterOffset: overlay.visible ? 0 : Mn.s2
+        width: Math.min(content.implicitWidth + 2 * 28, overlay.width - 2 * Mn.s4)
+        height: content.implicitHeight + 2 * 28
+        radius: Mn.rLg
+        color: Mn.surface
+        border.width: Mn.border
+        border.color: Mn.line
+        Behavior on anchors.verticalCenterOffset { NumberAnimation { duration: Mn.med; easing.type: Easing.Bezier; easing.bezierCurve: Mn.ease } }
+
+        MouseArea { anchors.fill: parent }
+
+        ColumnLayout {
+            id: content
+            anchors.fill: parent
+            anchors.margins: 28
+            spacing: Mn.s4
+
+            Text {
+                text: qsTr("Keyboard shortcuts")
+                color: Mn.ink
+                font.family: Mn.fontSans
+                font.pixelSize: Mn.fsXl
+                font.weight: Mn.weightSemibold
+                font.letterSpacing: Mn.fsXl * Mn.headingTracking
+            }
+
+            GridLayout {
+                columns: 2
+                columnSpacing: Mn.s5
+                rowSpacing: Mn.s2
+                Repeater {
+                    model: overlay.rows
+                    delegate: Row {
+                        id: keyRow
+                        required property var modelData
+                        required property int index
+                        Layout.row: index
+                        Layout.column: 0
+                        spacing: Mn.s1
+                        Repeater {
+                            model: keyRow.modelData[0].split(" / ")
+                            MnKbd {
+                                required property string modelData
+                                text: modelData
+                            }
+                        }
+                    }
+                }
+                Repeater {
+                    model: overlay.rows
+                    delegate: Text {
+                        required property var modelData
+                        required property int index
+                        Layout.row: index
+                        Layout.column: 1
+                        Layout.fillWidth: true
+                        text: modelData[1]
+                        color: Mn.ink
+                        font.family: Mn.fontSans
+                        font.pixelSize: Mn.fsMd
+                    }
                 }
             }
         }

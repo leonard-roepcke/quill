@@ -1,6 +1,5 @@
 import QtQuick
-import QtQuick.Controls
-import QtQuick.Controls.Material
+import QtQuick.Controls.Basic
 import QtQuick.Layouts
 
 Rectangle {
@@ -18,13 +17,18 @@ Rectangle {
         exportPdf: "M12 3 V15 M7 10 L12 15 L17 10 M5 20 H19"
     })
 
-    implicitWidth: row.implicitWidth + 12
-    implicitHeight: 42
-    radius: theme.radius
-    color: "#1b1b1f"
-    border.color: "#2c2c32"
-    border.width: 1
-    opacity: 0.96
+    implicitWidth: row.implicitWidth + 2 * Mn.s2 - 2
+    implicitHeight: 52
+    radius: height / 2
+    color: Mn.surface
+    border.color: Mn.line
+    border.width: Mn.border
+
+    MnShadow {
+        anchors.fill: parent
+        radius: bar.radius
+        z: -1
+    }
 
     RowLayout {
         id: row
@@ -33,20 +37,22 @@ Rectangle {
 
         BarButton { iconPath: bar.icons.home; tip: qsTr("Close document"); onClicked: backend.closeDocument() }
         ToolbarDivider {}
-        Repeater {
-            model: [
-                { icon: bar.icons.pen, tip: qsTr("Pen (P)") },
-                { icon: bar.icons.highlighter, tip: qsTr("Highlighter (H)") },
-                { icon: bar.icons.eraser, tip: qsTr("Eraser (E)") },
-                { icon: bar.icons.lasso, tip: qsTr("Lasso (L)") }
-            ]
-            BarButton {
-                required property var modelData
-                required property int index
-                iconPath: modelData.icon
-                tip: modelData.tip
-                active: bar.editor.tool === index
-                onClicked: bar.editor.tool = index
+        MnSegmented {
+            Repeater {
+                model: [
+                    { icon: bar.icons.pen, tip: qsTr("Pen (P)") },
+                    { icon: bar.icons.highlighter, tip: qsTr("Highlighter (H)") },
+                    { icon: bar.icons.eraser, tip: qsTr("Eraser (E)") },
+                    { icon: bar.icons.lasso, tip: qsTr("Lasso (L)") }
+                ]
+                BarButton {
+                    required property var modelData
+                    required property int index
+                    iconPath: modelData.icon
+                    tip: modelData.tip
+                    active: bar.editor.tool === index
+                    onClicked: bar.editor.tool = index
+                }
             }
         }
         ToolbarDivider { visible: bar.editor.usesColor }
@@ -61,14 +67,16 @@ Rectangle {
             }
         }
         ToolbarDivider { visible: bar.editor.usesWidth }
-        Repeater {
-            model: bar.editor.usesWidth ? bar.editor.widths : []
-            WidthPreset {
-                required property int index
-                dotSize: 4 + index * 4
-                dotColor: "#e6e6e6"
-                active: bar.editor.widthIndex === index
-                onClicked: bar.editor.selectWidth(index)
+        MnSegmented {
+            visible: bar.editor.usesWidth
+            Repeater {
+                model: bar.editor.usesWidth ? bar.editor.widths : []
+                WidthPreset {
+                    required property int index
+                    dotSize: 4 + index * 4
+                    active: bar.editor.widthIndex === index
+                    onClicked: bar.editor.selectWidth(index)
+                }
             }
         }
         ToolbarDivider {}
@@ -92,11 +100,13 @@ Rectangle {
             onClicked: backend.exportPdf()
         }
         ToolbarDivider {}
-        Label {
-            Layout.leftMargin: 6
-            Layout.rightMargin: 6
-            color: "#b0b0b8"
-            font.pixelSize: 13
+        Text {
+            Layout.leftMargin: Mn.s1
+            Layout.rightMargin: Mn.s3
+            color: Mn.muted
+            font.family: Mn.fontSans
+            font.pixelSize: Mn.fsSm
+            font.weight: Mn.weightMedium
             font.features: { "tnum": 1 }
             text: qsTr("%1 / %2").arg(bar.editor.currentPage + 1).arg(backend.store.pageCount)
         }

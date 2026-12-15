@@ -1,6 +1,5 @@
 import QtQuick
-import QtQuick.Controls
-import QtQuick.Controls.Material
+import QtQuick.Controls.Basic
 
 ApplicationWindow {
     id: win
@@ -10,11 +9,19 @@ ApplicationWindow {
     minimumHeight: 460
     visible: true
     title: backend.hasDocument ? backend.title + " – Quill" : "Quill"
-    color: "#0e0e10"
-
-    Material.theme: Material.Dark
-    Material.accent: theme.accent
-    Material.roundedScale: theme.radius
+    color: Mn.bg
+    font.family: Mn.fontSans
+    font.pixelSize: Mn.fsMd
+    palette.window: Mn.bg
+    palette.windowText: Mn.ink
+    palette.base: Mn.surface
+    palette.text: Mn.ink
+    palette.button: Mn.surface
+    palette.buttonText: Mn.ink
+    palette.highlight: Mn.accent
+    palette.highlightedText: Mn.accentText
+    palette.mid: Mn.lineStrong
+    palette.dark: Mn.lineStrong
 
     property bool helpVisible: false
     readonly property bool editing: backend.hasDocument
@@ -58,22 +65,8 @@ ApplicationWindow {
             visible: win.editing
         }
 
-        Rectangle {
-            anchors.horizontalCenter: parent.horizontalCenter
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: 16
-            visible: backend.statusMessage.length > 0
-            width: status.implicitWidth + 28
-            height: status.implicitHeight + 14
-            radius: theme.radius
-            color: "#1b1b1f"
-            border.color: "#2c2c32"
-            Label {
-                id: status
-                anchors.centerIn: parent
-                text: backend.statusMessage
-                color: "#e6e6e6"
-            }
+        Toast {
+            message: backend.statusMessage
         }
 
         ShortcutOverlay {

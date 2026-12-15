@@ -1,7 +1,10 @@
 import QtQuick
+import QtQuick.Layouts
 
 Rectangle {
-    width: 1
-    height: 20
-    color: "#3a3a42"
+    Layout.leftMargin: Mn.s1 - 1
+    Layout.rightMargin: Mn.s1 - 1
+    implicitWidth: Mn.border
+    implicitHeight: 20
+    color: Mn.line
 }

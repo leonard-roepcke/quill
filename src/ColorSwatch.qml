@@ -1,33 +1,34 @@
 import QtQuick
-import QtQuick.Controls
+import QtQuick.Controls.Basic
 
 AbstractButton {
     id: control
     property color swatch: "black"
     property bool active: false
-    implicitWidth: 26
-    implicitHeight: 34
+    implicitWidth: 28
+    implicitHeight: Mn.controlHSm
     focusPolicy: Qt.NoFocus
+    hoverEnabled: true
 
     contentItem: Item {
         Rectangle {
             anchors.centerIn: parent
-            width: 18
-            height: 18
-            radius: 9
-            color: control.swatch
-            border.width: control.active ? 2 : 1
-            border.color: control.active ? theme.accent : "#55555c"
+            width: 28
+            height: 28
+            radius: width / 2
+            color: "transparent"
+            border.width: Mn.focusWidth
+            border.color: control.active ? Mn.accent : control.hovered ? Mn.lineStrong : "transparent"
+            Behavior on border.color { ColorAnimation { duration: Mn.fast } }
         }
         Rectangle {
             anchors.centerIn: parent
-            visible: control.active
-            width: 24
-            height: 24
-            radius: 12
-            color: "transparent"
-            border.width: 1
-            border.color: theme.accent
+            width: 20
+            height: 20
+            radius: width / 2
+            color: control.swatch
+            border.width: Mn.border
+            border.color: Qt.rgba(Mn.ink.r, Mn.ink.g, Mn.ink.b, 0.22)
         }
     }
     background: Item {}

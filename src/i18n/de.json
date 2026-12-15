@@ -1,5 +1,6 @@
 {
   "Open PDF or notebook": "PDF oder Notizbuch öffnen",
+  "Annotate PDFs and write notes by hand": "PDFs kommentieren und von Hand Notizen schreiben",
   "New notebook": "Neues Notizbuch",
   "Blank": "Leer",
   "Lined": "Liniert",
@@ -42,5 +43,6 @@
   "Exported to %1": "Exportiert nach %1",
   "Cannot write %1: %2": "%1 kann nicht geschrieben werden: %2",
   "Cannot save %1: %2": "%1 kann nicht gespeichert werden: %2",
-  "The document has no file to save to.": "Das Dokument hat keine Datei zum Speichern."
+  "The document has no file to save to.": "Das Dokument hat keine Datei zum Speichern.",
+  "Keyboard shortcuts": "Tastenkürzel"
 }

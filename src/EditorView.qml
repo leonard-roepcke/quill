@@ -1,6 +1,4 @@
 import QtQuick
-import QtQuick.Controls
-import QtQuick.Controls.Material
 import Quill 1.0
 
 Item {
@@ -9,8 +7,8 @@ Item {
     property var colorIndexes: [0, 0, 0, 0]
     property var widthIndexes: [1, 1, 1, 1]
     readonly property var palettes: [
-        ["#111111", "#1f5fd6", "#d32f2f", "#2e8b3e", theme.accent],
-        ["#ffe14d", "#7ce38b", "#ff8ad8", "#7cc7ff", theme.accent],
+        ["#111111", "#1f5fd6", "#d32f2f", "#2e8b3e", Mn.accent],
+        ["#ffe14d", "#7ce38b", "#ff8ad8", "#7cc7ff", Mn.accent],
         [],
         []
     ]
@@ -55,7 +53,7 @@ Item {
 
     Rectangle {
         anchors.fill: parent
-        color: "#2a2a2e"
+        color: Mn.bg
     }
 
     InkCanvas {
@@ -65,7 +63,7 @@ Item {
         tool: editor.tool
         color: editor.color
         penWidth: editor.penWidth
-        accentColor: theme.accent
+        accentColor: Mn.accent
     }
 
     Connections {
@@ -80,6 +78,6 @@ Item {
         editor: editor
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.top: parent.top
-        anchors.topMargin: 8
+        anchors.topMargin: Mn.s3
     }
 }

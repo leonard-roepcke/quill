@@ -1,18 +1,29 @@
 import QtQuick
-import QtQuick.Controls
+import QtQuick.Controls.Basic
 
 AbstractButton {
     id: control
     property real dotSize: 4
-    property color dotColor: "white"
+    property color dotColor: Mn.ink
     property bool active: false
-    implicitWidth: 26
-    implicitHeight: 34
+    implicitWidth: Mn.controlHSm - 4
+    implicitHeight: Mn.controlHSm
     focusPolicy: Qt.NoFocus
+    hoverEnabled: true
 
-    background: Rectangle {
-        radius: Math.min(4, theme.radius)
-        color: control.active ? "#3a3a42" : "transparent"
+    background: Item {
+        MnShadow {
+            anchors.fill: parent
+            small: true
+            radius: Mn.pill
+            visible: control.active
+        }
+        Rectangle {
+            anchors.fill: parent
+            radius: height / 2
+            color: control.active ? Mn.surface : control.hovered ? Mn.hover : "transparent"
+            Behavior on color { ColorAnimation { duration: Mn.fast } }
+        }
     }
     contentItem: Item {
         Rectangle {
@@ -20,7 +31,7 @@ AbstractButton {
             width: control.dotSize
             height: control.dotSize
             radius: control.dotSize / 2
-            color: control.dotColor
+            color: control.active ? Mn.accent : control.dotColor
         }
     }
 }

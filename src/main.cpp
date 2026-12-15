@@ -4,14 +4,15 @@
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QStyleHints>
 #include <QSurfaceFormat>
 #include <QUrl>
 
+#include "appfonts.h"
 #include "backend.h"
 #include "cli.h"
 #include "inkcanvas.h"
 #include "portalfilepicker.h"
-#include "theme.h"
 #include "translator.h"
 
 namespace {
@@ -34,6 +35,23 @@ QStringList raw_arguments(int argc, char* argv[])
     return arguments;
 }
 
+void load_fonts()
+{
+    load_app_fonts();
+    QFont font("Outfit");
+    font.setPixelSize(15);
+    QGuiApplication::setFont(font);
+}
+
+void apply_color_scheme_override()
+{
+    const auto scheme = qEnvironmentVariable("QUILL_COLOR_SCHEME");
+    if (scheme == "light")
+        QGuiApplication::styleHints()->setColorScheme(Qt::ColorScheme::Light);
+    if (scheme == "dark")
+        QGuiApplication::styleHints()->setColorScheme(Qt::ColorScheme::Dark);
+}
+
 int run_headless(int argc, char* argv[], const QStringList& arguments)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -50,11 +68,12 @@ int run_gui(int argc, char* argv[], const QString& file)
     app.setApplicationVersion("0.1.0");
     app.setDesktopFileName("quill");
     app.setWindowIcon(QIcon::fromTheme("quill"));
-    QQuickStyle::setStyle("Material");
+    QQuickStyle::setStyle("Basic");
+    load_fonts();
+    apply_color_scheme_override();
 
     Translator translator;
     app.installTranslator(&translator);
-    Theme theme;
     PortalFilePicker picker;
     Backend backend(&picker);
     if (!file.isEmpty())
@@ -67,7 +86,6 @@ int run_gui(int argc, char* argv[], const QString& file)
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
     QObject::connect(&app, &QGuiApplication::aboutToQuit, backend.store(), &DocumentStore::flush);
     engine.rootContext()->setContextProperty("translator", &translator);
-    engine.rootContext()->setContextProperty("theme", &theme);
     engine.rootContext()->setContextProperty("backend", &backend);
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
