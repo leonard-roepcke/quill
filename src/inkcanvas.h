@@ -1,0 +1,244 @@
+#pragma once
+
+#include "documentstore.h"
+#include "model.h"
+#include "strokegeometry.h"
+#include <QColor>
+#include <QElapsedTimer>
+#include <QImage>
+#include <QPointer>
+#include <QQuickItem>
+#include <QTimer>
+#include <map>
+#include <memory>
+#include <set>
+#include <vector>
+
+class PageRenderer;
+class QTabletEvent;
+class CanvasNode;
+
+enum class PointerRole { Draw, Erase };
+
+struct LiveStroke {
+    bool active = false;
+    int page = -1;
+    std::uint64_t generation = 0;
+    Stroke stroke;
+    TessStyle style;
+    TessTail tail;
+    std::vector<InkVertex> vertices;
+    std::vector<InkVertex> cap;
+};
+
+struct EraseGesture {
+    bool active = false;
+    int page = -1;
+    QPointF last_page_point;
+    std::map<int, std::vector<std::uint64_t>> hits;
+    std::vector<std::pair<std::uint64_t, QRectF>> bounds;
+};
+
+struct LassoGesture {
+    bool active = false;
+    int page = -1;
+    std::vector<QPointF> points;
+};
+
+struct Selection {
+    int page = -1;
+    std::vector<std::uint64_t> ids;
+    QRectF bounds;
+    QPointF offset;
+    bool dragging = false;
+    QPointF drag_start;
+};
+
+struct TouchGesture {
+    int fingers = 0;
+    QPointF last_center;
+    double start_distance = 0;
+    double start_zoom = 1;
+    std::vector<std::pair<qint64, QPointF>> samples;
+};
+
+struct PageRaster {
+    float shown_ppp = 0;
+    float requested_ppp = 0;
+    QImage pending;
+};
+
+struct LatencyStamp {
+    qint64 handled_ns = 0;
+    qint64 event_ms = 0;
+};
+
+struct LatencyProbe {
+    bool enabled = false;
+    QElapsedTimer clock;
+    std::vector<LatencyStamp> pending;
+    std::vector<LatencyStamp> synced;
+    std::vector<double> handler_ms;
+    std::vector<double> event_ms;
+    qint64 last_report = 0;
+};
+
+class InkCanvas : public QQuickItem {
+    Q_OBJECT
+    Q_PROPERTY(DocumentStore* store READ store WRITE set_store NOTIFY storeChanged)
+    Q_PROPERTY(int tool READ tool WRITE set_tool NOTIFY toolChanged)
+    Q_PROPERTY(QColor color READ color WRITE set_color NOTIFY colorChanged)
+    Q_PROPERTY(qreal penWidth READ pen_width WRITE set_pen_width NOTIFY penWidthChanged)
+    Q_PROPERTY(qreal zoom READ zoom WRITE set_zoom NOTIFY zoomChanged)
+    Q_PROPERTY(qreal contentY READ content_y WRITE set_content_y NOTIFY contentYChanged)
+    Q_PROPERTY(qreal contentX READ content_x WRITE set_content_x NOTIFY contentXChanged)
+    Q_PROPERTY(qreal contentHeight READ content_height NOTIFY contentHeightChanged)
+    Q_PROPERTY(int currentPage READ current_page NOTIFY currentPageChanged)
+    Q_PROPERTY(bool hasSelection READ has_selection NOTIFY hasSelectionChanged)
+    Q_PROPERTY(QColor accentColor READ accent_color WRITE set_accent_color NOTIFY accentColorChanged)
+public:
+    explicit InkCanvas(QQuickItem* parent = nullptr);
+    ~InkCanvas() override;
+
+    DocumentStore* store() const;
+    void set_store(DocumentStore* store);
+    int tool() const;
+    void set_tool(int tool);
+    QColor color() const;
+    void set_color(const QColor& color);
+    qreal pen_width() const;
+    void set_pen_width(qreal width);
+    qreal zoom() const;
+    void set_zoom(qreal zoom);
+    qreal content_y() const;
+    void set_content_y(qreal content_y);
+    qreal content_x() const;
+    void set_content_x(qreal content_x);
+    qreal content_height() const;
+    int current_page() const;
+    bool has_selection() const;
+    QColor accent_color() const;
+    void set_accent_color(const QColor& color);
+    const PageLayout& page_layout() const;
+    QPointF item_to_page(int page, QPointF item_point) const;
+
+    Q_INVOKABLE void scrollToPage(int page);
+    Q_INVOKABLE void deleteSelection();
+    Q_INVOKABLE void clearSelection();
+    Q_INVOKABLE void fitWidth();
+    Q_INVOKABLE void zoomBy(qreal factor, QPointF anchor);
+
+signals:
+    void storeChanged();
+    void toolChanged();
+    void colorChanged();
+    void penWidthChanged();
+    void zoomChanged();
+    void contentYChanged();
+    void contentXChanged();
+    void contentHeightChanged();
+    void currentPageChanged();
+    void hasSelectionChanged();
+    void accentColorChanged();
+
+protected:
+    QSGNode* updatePaintNode(QSGNode* old_node, UpdatePaintNodeData* data) override;
+    void geometryChange(const QRectF& new_geometry, const QRectF& old_geometry) override;
+    void itemChange(ItemChange change, const ItemChangeData& value) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+    void mouseUngrabEvent() override;
+    void touchEvent(QTouchEvent* event) override;
+    void touchUngrabEvent() override;
+    void wheelEvent(QWheelEvent* event) override;
+    void releaseResources() override;
+
+private:
+    void attach_window_inplace(QQuickWindow* window);
+    bool handle_tablet(QTabletEvent* event);
+    bool accepts_pen_at(QPointF scene_point) const;
+    bool pen_near() const;
+    void pointer_press_inplace(QPointF item_point, float pressure, PointerRole role);
+    void pointer_move_inplace(QPointF item_point, float pressure);
+    void pointer_release_inplace();
+    bool pointer_active() const;
+    void mark_input_inplace(qint64 event_ms);
+
+    void stroke_begin_inplace(int page, QPointF page_point, float pressure);
+    void stroke_extend_inplace(QPointF page_point, float pressure);
+    void stroke_commit_inplace();
+    void erase_begin_inplace(int page, QPointF page_point);
+    void erase_extend_inplace(QPointF item_point);
+    void erase_commit_inplace();
+    void lasso_begin_inplace(int page, QPointF page_point);
+    void lasso_extend_inplace(QPointF page_point);
+    void lasso_commit_inplace();
+    void drag_extend_inplace(QPointF page_point);
+    void drag_commit_inplace();
+    void set_selection_inplace(Selection selection);
+
+    void touch_update_inplace(const QList<QEventPoint>& points);
+    void touch_end_inplace();
+    void flick_step_inplace();
+    void scroll_by_inplace(QPointF delta);
+    void set_view_inplace(double zoom, QPointF content_origin);
+
+    void document_reset_inplace();
+    void pages_changed_inplace();
+    void page_changed_inplace(int page);
+    void relayout_inplace();
+    void update_current_page_inplace();
+    void request_rasters_inplace();
+    void raster_ready_inplace(const QString& path, int page, float pixels_per_point, const QImage& image);
+    std::vector<QSizeF> page_sizes() const;
+    std::pair<int, int> visible_pages() const;
+    int page_for_point(QPointF item_point) const;
+    std::vector<std::uint64_t> hidden_ids(int page) const;
+
+    void sync_pages_inplace(CanvasNode& root);
+    void sync_page_strokes_inplace(CanvasNode& root, int page);
+    void sync_raster_inplace(CanvasNode& root, int page);
+    void sync_live_inplace(CanvasNode& root);
+    void upload_live_inplace(CanvasNode& root);
+    void sync_overlay_inplace(CanvasNode& root);
+    void sync_latency_inplace();
+    void frame_swapped_inplace();
+
+    QPointer<DocumentStore> m_store;
+    std::unique_ptr<PageRenderer> m_renderer;
+    Tool m_tool = Tool::Pen;
+    QColor m_color = Qt::black;
+    QColor m_accent = QColor(0x3b, 0x82, 0xf6);
+    double m_pen_width = 1.5;
+    double m_zoom = 1.0;
+    QPointF m_origin;
+    bool m_fit_mode = true;
+    int m_current_page = 0;
+    PageLayout m_layout;
+
+    PointerRole m_role = PointerRole::Draw;
+    bool m_mouse_drawing = false;
+    bool m_tablet_drawing = false;
+    qint64 m_last_tablet_ms = -100000;
+    QElapsedTimer m_clock;
+    LiveStroke m_live;
+    EraseGesture m_erase;
+    LassoGesture m_lasso;
+    Selection m_selection;
+    std::uint64_t m_overlay_generation = 0;
+    TouchGesture m_touch;
+    QPointF m_flick_velocity;
+    qint64 m_flick_last_ms = 0;
+    QTimer m_flick_timer;
+    QTimer m_settle_timer;
+    QTimer m_idle_timer;
+    qint64 m_last_input_ms = 0;
+
+    std::set<int> m_dirty_pages;
+    bool m_render_reset = true;
+    std::map<int, PageRaster> m_rasters;
+    LatencyProbe m_latency;
+    QPointer<QQuickWindow> m_window;
+};

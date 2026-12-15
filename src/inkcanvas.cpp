@@ -1,0 +1,1505 @@
+#include "inkcanvas.h"
+
+#include "documentstore.h"
+#include "geometry.h"
+#include "pagetemplate.h"
+#include "pdfengine.h"
+#include <QMatrix4x4>
+#include <QPolygonF>
+#include <QQuickWindow>
+#include <QSGClipNode>
+#include <QSGFlatColorMaterial>
+#include <QSGGeometryNode>
+#include <QSGImageNode>
+#include <QSGMaterialShader>
+#include <QSGRectangleNode>
+#include <QSGTransformNode>
+#include <QSGVertexColorMaterial>
+#include <QTabletEvent>
+#include <QTouchEvent>
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <unordered_map>
+
+namespace {
+
+constexpr double min_zoom = 0.1;
+constexpr double max_zoom = 10.0;
+constexpr float max_raster_ppp = 4.0f;
+constexpr double eraser_radius_px = 8.0;
+constexpr double dash_px = 5.0;
+constexpr qint64 pen_near_ms = 600;
+constexpr qint64 flick_window_ms = 80;
+constexpr double flick_min_speed = 0.25;
+constexpr double flick_stop_speed = 0.02;
+constexpr double flick_decay_ms = 325.0;
+constexpr int live_min_capacity = 4096;
+constexpr int highlighter_alpha = 0x66;
+constexpr std::size_t min_spare_slots = 2;
+constexpr std::size_t added_spare_slots = 6;
+constexpr qint64 idle_after_ms = 400;
+constexpr const char* vertex_shader = ":/qt-project.org/scenegraph/shaders_ng/vertexcolor.vert.qsb";
+constexpr const char* fragment_shader = ":/qt-project.org/scenegraph/shaders_ng/vertexcolor.frag.qsb";
+
+using ColoredVertex = QSGGeometry::ColoredPoint2D;
+
+struct Rgba {
+    unsigned char red = 0;
+    unsigned char green = 0;
+    unsigned char blue = 0;
+    unsigned char alpha = 255;
+};
+
+class DarkenShader : public QSGMaterialShader {
+public:
+    DarkenShader()
+    {
+        setShaderFileName(VertexStage, QString::fromLatin1(vertex_shader));
+        setShaderFileName(FragmentStage, QString::fromLatin1(fragment_shader));
+        setFlag(UpdatesGraphicsPipelineState);
+    }
+
+    bool updateUniformData(RenderState& state, QSGMaterial*, QSGMaterial*) override
+    {
+        QByteArray* buffer = state.uniformData();
+        if (state.isMatrixDirty()) {
+            const QMatrix4x4 matrix = state.combinedMatrix();
+            std::memcpy(buffer->data(), matrix.constData(), 64);
+        }
+        if (state.isOpacityDirty()) {
+            const float opacity = state.opacity();
+            std::memcpy(buffer->data() + 64, &opacity, 4);
+        }
+        return true;
+    }
+
+    bool updateGraphicsPipelineState(RenderState&, GraphicsPipelineState* pipeline, QSGMaterial*, QSGMaterial*) override
+    {
+        pipeline->blendEnable = true;
+        pipeline->srcColor = GraphicsPipelineState::One;
+        pipeline->dstColor = GraphicsPipelineState::One;
+        pipeline->opColor = GraphicsPipelineState::BlendOp::Min;
+        pipeline->opAlpha = GraphicsPipelineState::BlendOp::Min;
+        return true;
+    }
+};
+
+class DarkenMaterial : public QSGMaterial {
+public:
+    DarkenMaterial() { setFlag(Blending); }
+    QSGMaterialType* type() const override
+    {
+        static QSGMaterialType material_type;
+        return &material_type;
+    }
+    QSGMaterialShader* createShader(QSGRendererInterface::RenderMode) const override { return new DarkenShader; }
+    int compare(const QSGMaterial*) const override { return 0; }
+};
+
+struct ChunkSlot {
+    std::uint64_t key = 0;
+    QSGGeometryNode* highlight = nullptr;
+    QSGGeometryNode* pen = nullptr;
+};
+
+struct ChunkVertices {
+    std::vector<ColoredVertex> highlight;
+    std::vector<ColoredVertex> pen;
+};
+
+struct PageNodes {
+    QSGTransformNode* transform = nullptr;
+    QSGNode* image_slot = nullptr;
+    QSGImageNode* image = nullptr;
+    QSGNode* highlight_layer = nullptr;
+    QSGGeometryNode* live_highlight = nullptr;
+    QSGNode* pen_layer = nullptr;
+    QSGGeometryNode* live_pen = nullptr;
+    std::vector<ChunkSlot> chunk_slots;
+    bool built = false;
+};
+
+Rgba pen_rgba(std::uint32_t argb)
+{
+    const unsigned alpha = argb >> 24;
+    const auto scale = [alpha](unsigned channel) { return static_cast<unsigned char>(channel * alpha / 255); };
+    return {scale((argb >> 16) & 0xff), scale((argb >> 8) & 0xff), scale(argb & 0xff), static_cast<unsigned char>(alpha)};
+}
+
+Rgba highlight_rgba(std::uint32_t argb)
+{
+    const unsigned alpha = argb >> 24;
+    const auto tint = [alpha](unsigned channel) {
+        return static_cast<unsigned char>(255 - (255 - channel) * alpha / 255);
+    };
+    return {tint((argb >> 16) & 0xff), tint((argb >> 8) & 0xff), tint(argb & 0xff), 255};
+}
+
+Rgba rgba_of(const Stroke& stroke)
+{
+    return stroke.kind == StrokeKind::Pen ? pen_rgba(stroke.argb) : highlight_rgba(stroke.argb);
+}
+
+ColoredVertex colored(InkVertex vertex, Rgba rgba)
+{
+    ColoredVertex result;
+    result.set(vertex.x, vertex.y, rgba.red, rgba.green, rgba.blue, rgba.alpha);
+    return result;
+}
+
+std::vector<ColoredVertex> append_colored(std::vector<ColoredVertex> target, const std::vector<InkVertex>& vertices,
+    Rgba rgba)
+{
+    target.reserve(target.size() + vertices.size());
+    for (const InkVertex& vertex : vertices)
+        target.push_back(colored(vertex, rgba));
+    return target;
+}
+
+QSGMaterial* material_for(StrokeKind kind)
+{
+    if (kind == StrokeKind::Highlighter)
+        return new DarkenMaterial;
+    return new QSGVertexColorMaterial;
+}
+
+std::unique_ptr<QSGGeometry> colored_geometry(const std::vector<ColoredVertex>& vertices)
+{
+    auto geometry = std::make_unique<QSGGeometry>(QSGGeometry::defaultAttributes_ColoredPoint2D(),
+        static_cast<int>(vertices.size()));
+    geometry->setDrawingMode(QSGGeometry::DrawTriangles);
+    if (!vertices.empty())
+        std::memcpy(geometry->vertexData(), vertices.data(), vertices.size() * sizeof(ColoredVertex));
+    return geometry;
+}
+
+std::unique_ptr<QSGGeometry> line_geometry(const std::vector<InkVertex>& vertices)
+{
+    auto geometry = std::make_unique<QSGGeometry>(QSGGeometry::defaultAttributes_Point2D(),
+        static_cast<int>(vertices.size()));
+    geometry->setDrawingMode(QSGGeometry::DrawLines);
+    geometry->setLineWidth(1);
+    if (!vertices.empty())
+        std::memcpy(geometry->vertexData(), vertices.data(), vertices.size() * sizeof(InkVertex));
+    return geometry;
+}
+
+void set_geometry_inplace(QSGGeometryNode* node, std::unique_ptr<QSGGeometry> geometry)
+{
+    node->setGeometry(geometry.release());
+    node->markDirty(QSGNode::DirtyGeometry);
+}
+
+QSGGeometryNode* colored_node(StrokeKind kind)
+{
+    auto node = std::make_unique<QSGGeometryNode>();
+    node->setGeometry(colored_geometry({}).release());
+    node->setMaterial(material_for(kind));
+    node->setFlags(QSGNode::OwnsGeometry | QSGNode::OwnsMaterial);
+    return node.release();
+}
+
+QSGGeometryNode* line_node(const std::vector<InkVertex>& vertices, const QColor& color)
+{
+    auto material = std::make_unique<QSGFlatColorMaterial>();
+    material->setColor(color);
+    auto node = std::make_unique<QSGGeometryNode>();
+    node->setGeometry(line_geometry(vertices).release());
+    node->setMaterial(material.release());
+    node->setFlags(QSGNode::OwnsGeometry | QSGNode::OwnsMaterial);
+    return node.release();
+}
+
+void set_line_color_inplace(QSGGeometryNode* node, const QColor& color)
+{
+    auto* material = static_cast<QSGFlatColorMaterial*>(node->material());
+    if (material->color() == color)
+        return;
+    material->setColor(color);
+    node->markDirty(QSGNode::DirtyMaterial);
+}
+
+QSGGeometryNode* appended_isolated(QSGNode* parent, QSGGeometryNode* node)
+{
+    auto* root = new QSGClipNode;
+    root->setIsRectangular(true);
+    root->setClipRect(QRectF(-1e6, -1e6, 2e6, 2e6));
+    root->appendChildNode(node);
+    parent->appendChildNode(root);
+    return node;
+}
+
+ChunkVertices chunk_vertices(const std::vector<Stroke>& strokes, const std::vector<int>& indices)
+{
+    ChunkVertices result;
+    for (const int index : indices) {
+        const Stroke& stroke = strokes[static_cast<std::size_t>(index)];
+        const std::vector<InkVertex> vertices = tessellate_stroke(stroke);
+        if (stroke.kind == StrokeKind::Pen)
+            result.pen = append_colored(std::move(result.pen), vertices, rgba_of(stroke));
+        else
+            result.highlight = append_colored(std::move(result.highlight), vertices, rgba_of(stroke));
+    }
+    return result;
+}
+
+ChunkSlot refilled(ChunkSlot slot, std::uint64_t key, const ChunkVertices& vertices)
+{
+    set_geometry_inplace(slot.highlight, colored_geometry(vertices.highlight));
+    set_geometry_inplace(slot.pen, colored_geometry(vertices.pen));
+    slot.key = key;
+    return slot;
+}
+
+ChunkSlot cleared(ChunkSlot slot)
+{
+    if (slot.key == 0)
+        return slot;
+    return refilled(slot, 0, {});
+}
+
+ChunkSlot new_slot(const PageNodes& nodes)
+{
+    ChunkSlot slot;
+    slot.highlight = appended_isolated(nodes.highlight_layer, colored_node(StrokeKind::Highlighter));
+    slot.pen = appended_isolated(nodes.pen_layer, colored_node(StrokeKind::Pen));
+    return slot;
+}
+
+std::vector<ChunkSlot> synced_slots(const PageNodes& nodes, std::vector<ChunkSlot> chunk_slots,
+    const std::vector<Stroke>& strokes, const std::vector<StrokeChunk>& chunks)
+{
+    std::size_t cursor = 0;
+    for (const StrokeChunk& chunk : chunks) {
+        const auto found = std::find_if(chunk_slots.begin() + static_cast<std::ptrdiff_t>(cursor), chunk_slots.end(),
+            [&chunk](const ChunkSlot& slot) { return slot.key == chunk.key; });
+        if (found != chunk_slots.end()) {
+            const auto index = static_cast<std::size_t>(found - chunk_slots.begin());
+            for (; cursor < index; ++cursor)
+                chunk_slots[cursor] = cleared(chunk_slots[cursor]);
+            ++cursor;
+            continue;
+        }
+        if (cursor == chunk_slots.size())
+            chunk_slots.push_back(new_slot(nodes));
+        chunk_slots[cursor] = refilled(chunk_slots[cursor], chunk.key, chunk_vertices(strokes, chunk.indices));
+        ++cursor;
+    }
+    for (; cursor < chunk_slots.size(); ++cursor)
+        chunk_slots[cursor] = cleared(chunk_slots[cursor]);
+    return chunk_slots;
+}
+
+std::size_t spare_count(const std::vector<ChunkSlot>& chunk_slots)
+{
+    const auto last_used = std::find_if(chunk_slots.rbegin(), chunk_slots.rend(), [](const ChunkSlot& slot) { return slot.key != 0; });
+    return static_cast<std::size_t>(last_used - chunk_slots.rbegin());
+}
+
+std::vector<ChunkSlot> with_spares(const PageNodes& nodes, std::vector<ChunkSlot> chunk_slots)
+{
+    if (spare_count(chunk_slots) >= min_spare_slots)
+        return chunk_slots;
+    for (std::size_t i = 0; i < added_spare_slots; ++i)
+        chunk_slots.push_back(new_slot(nodes));
+    return chunk_slots;
+}
+
+std::vector<InkVertex> template_vertices(const Page& page)
+{
+    std::vector<InkVertex> vertices;
+    if (page.pdf_index >= 0)
+        return vertices;
+    for (const QLineF& line : template_lines(page.page_template, QSizeF(page.width_pt, page.height_pt))) {
+        vertices.push_back({static_cast<float>(line.x1()), static_cast<float>(line.y1())});
+        vertices.push_back({static_cast<float>(line.x2()), static_cast<float>(line.y2())});
+    }
+    return vertices;
+}
+
+QSGNode* appended_node(QSGNode* parent)
+{
+    auto* node = new QSGNode;
+    parent->appendChildNode(node);
+    return node;
+}
+
+PageNodes make_page_nodes(QQuickWindow* window, const Page& page)
+{
+    PageNodes nodes;
+    nodes.transform = new QSGTransformNode;
+    QSGRectangleNode* background = window->createRectangleNode();
+    background->setRect(QRectF(0, 0, page.width_pt, page.height_pt));
+    background->setColor(Qt::white);
+    nodes.transform->appendChildNode(background);
+    nodes.image_slot = appended_node(nodes.transform);
+    const auto gray = static_cast<int>(template_line_gray * 255);
+    nodes.transform->appendChildNode(line_node(template_vertices(page), QColor(gray, gray, gray)));
+    nodes.highlight_layer = appended_node(nodes.transform);
+    nodes.live_highlight = appended_isolated(nodes.transform, colored_node(StrokeKind::Highlighter));
+    nodes.pen_layer = appended_node(nodes.transform);
+    nodes.live_pen = appended_isolated(nodes.transform, colored_node(StrokeKind::Pen));
+    return nodes;
+}
+
+QMatrix4x4 page_matrix(const PageLayout& layout, int page, double zoom)
+{
+    QMatrix4x4 matrix;
+    const QRectF& rect = layout.rects.at(static_cast<std::size_t>(page));
+    matrix.translate(static_cast<float>(rect.x()), static_cast<float>(rect.y()));
+    matrix.scale(static_cast<float>(zoom));
+    return matrix;
+}
+
+QMatrix4x4 translation(QPointF offset)
+{
+    QMatrix4x4 matrix;
+    matrix.translate(static_cast<float>(offset.x()), static_cast<float>(offset.y()));
+    return matrix;
+}
+
+void set_matrix_inplace(QSGTransformNode* node, const QMatrix4x4& matrix)
+{
+    if (node->matrix() != matrix)
+        node->setMatrix(matrix);
+}
+
+QQuickItem* input_item_at(QQuickItem* item, QPointF scene_point)
+{
+    if (!item->isVisible() || !item->isEnabled())
+        return nullptr;
+    const bool inside = item->contains(item->mapFromScene(scene_point));
+    if (item->clip() && !inside)
+        return nullptr;
+    QList<QQuickItem*> children = item->childItems();
+    std::stable_sort(children.begin(), children.end(),
+        [](const QQuickItem* left, const QQuickItem* right) { return left->z() < right->z(); });
+    for (auto child = children.rbegin(); child != children.rend(); ++child)
+        if (QQuickItem* found = input_item_at(*child, scene_point))
+            return found;
+    if (inside && (item->acceptedMouseButtons() != Qt::NoButton || item->acceptTouchEvents()))
+        return item;
+    return nullptr;
+}
+
+bool is_real_mouse(const QMouseEvent* event)
+{
+    const auto type = event->device()->type();
+    return type == QInputDevice::DeviceType::Mouse || type == QInputDevice::DeviceType::TouchPad;
+}
+
+double distance(QPointF first, QPointF second)
+{
+    return std::hypot(first.x() - second.x(), first.y() - second.y());
+}
+
+std::vector<std::uint64_t> merged_ids(std::vector<std::uint64_t> ids, const std::vector<std::uint64_t>& extra)
+{
+    for (const std::uint64_t id : extra)
+        if (std::find(ids.begin(), ids.end(), id) == ids.end())
+            ids.push_back(id);
+    return ids;
+}
+
+std::vector<int> selected_indices(const std::vector<Stroke>& strokes, const std::vector<std::uint64_t>& ids)
+{
+    std::vector<int> indices;
+    for (std::size_t i = 0; i < strokes.size(); ++i)
+        if (std::find(ids.begin(), ids.end(), strokes[i].id) != ids.end())
+            indices.push_back(static_cast<int>(i));
+    return indices;
+}
+
+std::vector<std::uint64_t> existing_ids(const std::vector<Stroke>& strokes, const std::vector<std::uint64_t>& ids)
+{
+    std::vector<std::uint64_t> result;
+    for (const Stroke& stroke : strokes)
+        if (std::find(ids.begin(), ids.end(), stroke.id) != ids.end())
+            result.push_back(stroke.id);
+    return result;
+}
+
+std::vector<QPointF> rect_corners(const QRectF& rect)
+{
+    return {rect.topLeft(), rect.topRight(), rect.bottomRight(), rect.bottomLeft()};
+}
+
+double percentile(std::vector<double> values, double fraction)
+{
+    if (values.empty())
+        return 0;
+    std::sort(values.begin(), values.end());
+    const auto index = static_cast<std::size_t>(fraction * static_cast<double>(values.size() - 1));
+    return values[index];
+}
+
+double mean(const std::vector<double>& values)
+{
+    if (values.empty())
+        return 0;
+    double sum = 0;
+    for (const double value : values)
+        sum += value;
+    return sum / static_cast<double>(values.size());
+}
+
+}
+
+class CanvasNode : public QSGTransformNode {
+public:
+    CanvasNode()
+    {
+        pages_layer = appended_node(this);
+        overlay = new QSGTransformNode;
+        appendChildNode(overlay);
+        selection_shift = new QSGTransformNode;
+        overlay->appendChildNode(selection_shift);
+        selection_highlight = appended_isolated(selection_shift, colored_node(StrokeKind::Highlighter));
+        selection_pen = appended_isolated(selection_shift, colored_node(StrokeKind::Pen));
+        selection_frame = appended_isolated(selection_shift, line_node({}, Qt::blue));
+        lasso = appended_isolated(overlay, line_node({}, Qt::blue));
+    }
+
+    QSGNode* pages_layer = nullptr;
+    QSGTransformNode* overlay = nullptr;
+    QSGTransformNode* selection_shift = nullptr;
+    QSGGeometryNode* selection_highlight = nullptr;
+    QSGGeometryNode* selection_pen = nullptr;
+    QSGGeometryNode* selection_frame = nullptr;
+    QSGGeometryNode* lasso = nullptr;
+    std::map<int, PageNodes> pages;
+    int live_page = -1;
+    QSGGeometryNode* live = nullptr;
+    std::uint64_t live_generation = 0;
+    int live_uploaded = 0;
+    int live_written = 0;
+    std::uint64_t overlay_generation = 0;
+};
+
+InkCanvas::InkCanvas(QQuickItem* parent)
+    : QQuickItem(parent)
+    , m_renderer(std::make_unique<PageRenderer>())
+{
+    setFlag(ItemHasContents);
+    setAcceptedMouseButtons(Qt::LeftButton);
+    setAcceptTouchEvents(true);
+    m_clock.start();
+    m_latency.enabled = qEnvironmentVariableIntValue("QUILL_LATENCY") == 1;
+    m_latency.clock.start();
+    m_flick_timer.setInterval(8);
+    m_flick_timer.setTimerType(Qt::PreciseTimer);
+    connect(&m_flick_timer, &QTimer::timeout, this, &InkCanvas::flick_step_inplace);
+    m_idle_timer.setSingleShot(true);
+    m_idle_timer.setInterval(static_cast<int>(idle_after_ms) + 50);
+    connect(&m_idle_timer, &QTimer::timeout, this, [this] { update(); });
+    m_settle_timer.setSingleShot(true);
+    m_settle_timer.setInterval(150);
+    connect(&m_settle_timer, &QTimer::timeout, this, &InkCanvas::request_rasters_inplace);
+    connect(m_renderer.get(), &PageRenderer::rendered, this, &InkCanvas::raster_ready_inplace);
+    attach_window_inplace(window());
+}
+
+InkCanvas::~InkCanvas()
+{
+    if (m_window)
+        m_window->removeEventFilter(this);
+}
+
+DocumentStore* InkCanvas::store() const
+{
+    return m_store;
+}
+
+void InkCanvas::set_store(DocumentStore* store)
+{
+    if (m_store == store)
+        return;
+    if (m_store)
+        disconnect(m_store, nullptr, this, nullptr);
+    m_store = store;
+    if (m_store) {
+        connect(m_store, &DocumentStore::documentReset, this, &InkCanvas::document_reset_inplace);
+        connect(m_store, &DocumentStore::pagesChanged, this, &InkCanvas::pages_changed_inplace);
+        connect(m_store, &DocumentStore::pageChanged, this, &InkCanvas::page_changed_inplace);
+    }
+    emit storeChanged();
+    document_reset_inplace();
+}
+
+int InkCanvas::tool() const
+{
+    return static_cast<int>(m_tool);
+}
+
+void InkCanvas::set_tool(int tool)
+{
+    const auto next = static_cast<Tool>(std::clamp(tool, 0, static_cast<int>(Tool::Lasso)));
+    if (next == m_tool)
+        return;
+    m_tool = next;
+    if (m_tool != Tool::Lasso)
+        clearSelection();
+    emit toolChanged();
+}
+
+QColor InkCanvas::color() const
+{
+    return m_color;
+}
+
+void InkCanvas::set_color(const QColor& color)
+{
+    if (color == m_color)
+        return;
+    m_color = color;
+    emit colorChanged();
+}
+
+qreal InkCanvas::pen_width() const
+{
+    return m_pen_width;
+}
+
+void InkCanvas::set_pen_width(qreal width)
+{
+    if (qFuzzyCompare(width, m_pen_width) || width <= 0)
+        return;
+    m_pen_width = width;
+    emit penWidthChanged();
+}
+
+qreal InkCanvas::zoom() const
+{
+    return m_zoom;
+}
+
+void InkCanvas::set_zoom(qreal zoom)
+{
+    if (zoom <= 0)
+        return;
+    zoomBy(zoom / m_zoom, QPointF(width() / 2.0, height() / 2.0));
+}
+
+qreal InkCanvas::content_y() const
+{
+    return m_origin.y();
+}
+
+void InkCanvas::set_content_y(qreal content_y)
+{
+    set_view_inplace(m_zoom, QPointF(m_origin.x(), content_y));
+}
+
+qreal InkCanvas::content_x() const
+{
+    return m_origin.x();
+}
+
+void InkCanvas::set_content_x(qreal content_x)
+{
+    set_view_inplace(m_zoom, QPointF(content_x, m_origin.y()));
+}
+
+qreal InkCanvas::content_height() const
+{
+    return m_layout.content_size.height();
+}
+
+int InkCanvas::current_page() const
+{
+    return m_current_page;
+}
+
+bool InkCanvas::has_selection() const
+{
+    return m_selection.page >= 0;
+}
+
+QColor InkCanvas::accent_color() const
+{
+    return m_accent;
+}
+
+void InkCanvas::set_accent_color(const QColor& color)
+{
+    if (color == m_accent)
+        return;
+    m_accent = color;
+    ++m_overlay_generation;
+    emit accentColorChanged();
+    update();
+}
+
+const PageLayout& InkCanvas::page_layout() const
+{
+    return m_layout;
+}
+
+QPointF InkCanvas::item_to_page(int page, QPointF item_point) const
+{
+    return content_to_page(m_layout, page, m_zoom, item_point + m_origin);
+}
+
+void InkCanvas::scrollToPage(int page)
+{
+    if (page < 0 || page >= static_cast<int>(m_layout.rects.size()))
+        return;
+    set_view_inplace(m_zoom, QPointF(m_origin.x(), m_layout.rects[static_cast<std::size_t>(page)].top() - page_gap));
+}
+
+void InkCanvas::deleteSelection()
+{
+    if (!m_store || m_selection.page < 0)
+        return;
+    const Selection selection = m_selection;
+    clearSelection();
+    m_store->remove_strokes_inplace(selection.page, selection.ids);
+}
+
+void InkCanvas::clearSelection()
+{
+    set_selection_inplace({});
+}
+
+void InkCanvas::fitWidth()
+{
+    const double fit = fit_width_zoom(page_sizes(), width());
+    zoomBy(fit / m_zoom, QPointF(width() / 2.0, 0));
+    m_fit_mode = true;
+}
+
+void InkCanvas::zoomBy(qreal factor, QPointF anchor)
+{
+    if (!std::isfinite(factor) || factor <= 0)
+        return;
+    m_fit_mode = false;
+    const double next_zoom = std::clamp(m_zoom * factor, min_zoom, max_zoom);
+    const QPointF content_point = anchor + m_origin;
+    const int page = page_nearest(m_layout, content_point.y());
+    if (page < 0) {
+        set_view_inplace(next_zoom, m_origin);
+        return;
+    }
+    const QPointF page_point = content_to_page(m_layout, page, m_zoom, content_point);
+    const PageLayout next_layout = layout_pages(page_sizes(), next_zoom, width());
+    set_view_inplace(next_zoom, page_to_content(next_layout, page, next_zoom, page_point) - anchor);
+}
+
+void InkCanvas::geometryChange(const QRectF& new_geometry, const QRectF& old_geometry)
+{
+    QQuickItem::geometryChange(new_geometry, old_geometry);
+    if (new_geometry.size() == old_geometry.size())
+        return;
+    if (m_fit_mode && new_geometry.width() > 0) {
+        fitWidth();
+        return;
+    }
+    relayout_inplace();
+    set_view_inplace(m_zoom, m_origin);
+}
+
+void InkCanvas::itemChange(ItemChange change, const ItemChangeData& value)
+{
+    QQuickItem::itemChange(change, value);
+    if (change == ItemSceneChange)
+        attach_window_inplace(value.window);
+}
+
+void InkCanvas::attach_window_inplace(QQuickWindow* window)
+{
+    if (window == m_window)
+        return;
+    if (m_window) {
+        m_window->removeEventFilter(this);
+        disconnect(m_window, &QQuickWindow::frameSwapped, this, nullptr);
+    }
+    m_window = window;
+    m_render_reset = true;
+    m_rasters.clear();
+    if (!m_window)
+        return;
+    m_window->installEventFilter(this);
+    if (m_latency.enabled)
+        connect(m_window, &QQuickWindow::frameSwapped, this, &InkCanvas::frame_swapped_inplace, Qt::DirectConnection);
+}
+
+void InkCanvas::releaseResources()
+{
+    m_render_reset = true;
+    m_rasters.clear();
+}
+
+bool InkCanvas::eventFilter(QObject* watched, QEvent* event)
+{
+    if (watched != m_window)
+        return QQuickItem::eventFilter(watched, event);
+    switch (event->type()) {
+    case QEvent::TabletPress:
+    case QEvent::TabletMove:
+    case QEvent::TabletRelease:
+        return handle_tablet(static_cast<QTabletEvent*>(event));
+    default:
+        return QQuickItem::eventFilter(watched, event);
+    }
+}
+
+bool InkCanvas::handle_tablet(QTabletEvent* event)
+{
+    m_last_tablet_ms = m_clock.elapsed();
+    const QPointF item_point = mapFromScene(event->scenePosition());
+    const auto pressure = static_cast<float>(event->pressure());
+    if (event->type() == QEvent::TabletPress) {
+        if (event->button() != Qt::LeftButton || pointer_active() || !accepts_pen_at(event->scenePosition()))
+            return false;
+        const bool eraser = event->pointerType() == QPointingDevice::PointerType::Eraser;
+        m_tablet_drawing = true;
+        mark_input_inplace(static_cast<qint64>(event->timestamp()));
+        pointer_press_inplace(item_point, pressure, eraser ? PointerRole::Erase : PointerRole::Draw);
+        event->accept();
+        return true;
+    }
+    if (!m_tablet_drawing)
+        return false;
+    mark_input_inplace(static_cast<qint64>(event->timestamp()));
+    if (event->type() == QEvent::TabletMove) {
+        pointer_move_inplace(item_point, pressure);
+        event->accept();
+        return true;
+    }
+    m_tablet_drawing = false;
+    pointer_release_inplace();
+    event->accept();
+    return true;
+}
+
+bool InkCanvas::accepts_pen_at(QPointF scene_point) const
+{
+    if (!m_window || !isVisible() || !isEnabled())
+        return false;
+    return input_item_at(m_window->contentItem(), scene_point) == this;
+}
+
+bool InkCanvas::pen_near() const
+{
+    return m_tablet_drawing || m_clock.elapsed() - m_last_tablet_ms < pen_near_ms;
+}
+
+void InkCanvas::mousePressEvent(QMouseEvent* event)
+{
+    if (!is_real_mouse(event) || event->button() != Qt::LeftButton || pointer_active() || pen_near()) {
+        event->ignore();
+        return;
+    }
+    m_mouse_drawing = true;
+    mark_input_inplace(static_cast<qint64>(event->timestamp()));
+    pointer_press_inplace(event->position(), 1.0f, PointerRole::Draw);
+    event->accept();
+}
+
+void InkCanvas::mouseMoveEvent(QMouseEvent* event)
+{
+    if (!m_mouse_drawing) {
+        event->ignore();
+        return;
+    }
+    mark_input_inplace(static_cast<qint64>(event->timestamp()));
+    pointer_move_inplace(event->position(), 1.0f);
+    event->accept();
+}
+
+void InkCanvas::mouseReleaseEvent(QMouseEvent* event)
+{
+    if (!m_mouse_drawing) {
+        event->ignore();
+        return;
+    }
+    m_mouse_drawing = false;
+    mark_input_inplace(static_cast<qint64>(event->timestamp()));
+    pointer_release_inplace();
+    event->accept();
+}
+
+void InkCanvas::mouseUngrabEvent()
+{
+    if (!m_mouse_drawing)
+        return;
+    m_mouse_drawing = false;
+    pointer_release_inplace();
+}
+
+void InkCanvas::wheelEvent(QWheelEvent* event)
+{
+    m_flick_timer.stop();
+    const QPoint angle = event->angleDelta();
+    if (event->modifiers() & Qt::ControlModifier) {
+        zoomBy(std::pow(1.0015, angle.y()), event->position());
+        event->accept();
+        return;
+    }
+    const QPointF pixels = event->pixelDelta().isNull() ? QPointF(angle) * 0.5 : QPointF(event->pixelDelta());
+    scroll_by_inplace(-pixels);
+    event->accept();
+}
+
+void InkCanvas::mark_input_inplace(qint64 event_ms)
+{
+    update();
+    m_last_input_ms = m_clock.elapsed();
+    m_idle_timer.start();
+    if (m_latency.enabled)
+        m_latency.pending.push_back({m_latency.clock.nsecsElapsed(), event_ms});
+}
+
+bool InkCanvas::pointer_active() const
+{
+    return m_live.active || m_erase.active || m_lasso.active || m_selection.dragging;
+}
+
+void InkCanvas::pointer_press_inplace(QPointF item_point, float pressure, PointerRole role)
+{
+    m_flick_timer.stop();
+    m_touch = {};
+    m_role = role;
+    const int page = page_for_point(item_point);
+    if (role == PointerRole::Erase || m_tool == Tool::Eraser) {
+        erase_begin_inplace(page, page >= 0 ? item_to_page(page, item_point) : QPointF());
+        return;
+    }
+    if (page < 0)
+        return;
+    const QPointF page_point = item_to_page(page, item_point);
+    if (m_tool != Tool::Lasso) {
+        stroke_begin_inplace(page, page_point, pressure);
+        return;
+    }
+    if (m_selection.page == page && m_selection.bounds.contains(page_point)) {
+        m_selection.dragging = true;
+        m_selection.drag_start = page_point;
+        return;
+    }
+    lasso_begin_inplace(page, page_point);
+}
+
+void InkCanvas::pointer_move_inplace(QPointF item_point, float pressure)
+{
+    if (m_live.active)
+        stroke_extend_inplace(item_to_page(m_live.page, item_point), pressure);
+    if (m_erase.active)
+        erase_extend_inplace(item_point);
+    if (m_lasso.active)
+        lasso_extend_inplace(item_to_page(m_lasso.page, item_point));
+    if (m_selection.dragging)
+        drag_extend_inplace(item_to_page(m_selection.page, item_point));
+}
+
+void InkCanvas::pointer_release_inplace()
+{
+    if (m_live.active)
+        stroke_commit_inplace();
+    if (m_erase.active)
+        erase_commit_inplace();
+    if (m_lasso.active)
+        lasso_commit_inplace();
+    if (m_selection.dragging)
+        drag_commit_inplace();
+}
+
+void InkCanvas::stroke_begin_inplace(int page, QPointF page_point, float pressure)
+{
+    const std::uint64_t generation = m_live.generation + 1;
+    m_live = {};
+    m_live.generation = generation;
+    m_live.active = true;
+    m_live.page = page;
+    const bool highlighter = m_tool == Tool::Highlighter;
+    QColor color = m_color;
+    if (highlighter && color.alpha() == 255)
+        color.setAlpha(highlighter_alpha);
+    m_live.stroke.kind = highlighter ? StrokeKind::Highlighter : StrokeKind::Pen;
+    m_live.stroke.argb = color.rgba();
+    m_live.stroke.width = static_cast<float>(m_pen_width);
+    m_live.style = style_of(m_live.stroke);
+    const InkPoint point {static_cast<float>(page_point.x()), static_cast<float>(page_point.y()), pen_pressure(pressure)};
+    const TessStep step = tessellate_append({}, point, m_live.style);
+    m_live.tail = step.tail;
+    m_live.vertices = step.vertices;
+    m_live.stroke.points.push_back(point);
+}
+
+void InkCanvas::stroke_extend_inplace(QPointF page_point, float pressure)
+{
+    const float previous = m_live.stroke.points.back().pressure;
+    const InkPoint point {static_cast<float>(page_point.x()), static_cast<float>(page_point.y()),
+        smooth_pressure(previous, pen_pressure(pressure))};
+    TessStep step = tessellate_append(m_live.tail, point, m_live.style);
+    if (step.tail.count == m_live.tail.count)
+        return;
+    m_live.tail = step.tail;
+    m_live.vertices.insert(m_live.vertices.end(), step.vertices.begin(), step.vertices.end());
+    m_live.cap = tessellate_cap(m_live.tail, m_live.style);
+    m_live.stroke.points.push_back(point);
+}
+
+void InkCanvas::stroke_commit_inplace()
+{
+    m_live.active = false;
+    if (m_store && !m_live.stroke.points.empty())
+        m_store->add_stroke_inplace(m_live.page, std::move(m_live.stroke));
+    m_live.stroke = {};
+    m_live.vertices.clear();
+    m_live.cap.clear();
+    update();
+}
+
+void InkCanvas::erase_begin_inplace(int page, QPointF page_point)
+{
+    m_erase = {};
+    m_erase.active = true;
+    m_erase.page = -1;
+    if (page >= 0)
+        erase_extend_inplace(page_to_content(m_layout, page, m_zoom, page_point) - m_origin);
+}
+
+void InkCanvas::erase_extend_inplace(QPointF item_point)
+{
+    const int page = page_for_point(item_point);
+    if (page < 0 || !m_store) {
+        m_erase.page = -1;
+        return;
+    }
+    const QPointF point = item_to_page(page, item_point);
+    const std::vector<Stroke>& strokes = m_store->document().pages[static_cast<std::size_t>(page)].strokes;
+    if (page != m_erase.page) {
+        m_erase.page = page;
+        m_erase.last_page_point = point;
+        m_erase.bounds.clear();
+        for (const Stroke& stroke : strokes)
+            m_erase.bounds.emplace_back(stroke.id, stroke_bounds(stroke));
+    }
+    const double radius = eraser_radius_px / m_zoom;
+    const QRectF reach = QRectF(m_erase.last_page_point, point).normalized().adjusted(-radius, -radius, radius, radius);
+    std::vector<std::uint64_t>& hits = m_erase.hits[page];
+    const std::size_t before = hits.size();
+    for (std::size_t i = 0; i < m_erase.bounds.size() && i < strokes.size(); ++i) {
+        const auto& [id, bounds] = m_erase.bounds[i];
+        if (!bounds.intersects(reach) || strokes[i].id != id || std::find(hits.begin(), hits.end(), id) != hits.end())
+            continue;
+        if (stroke_hit_by_segment(strokes[i], m_erase.last_page_point, point, radius))
+            hits.push_back(id);
+    }
+    m_erase.last_page_point = point;
+    if (hits.size() != before)
+        m_dirty_pages.insert(page);
+}
+
+void InkCanvas::erase_commit_inplace()
+{
+    const auto hits = std::move(m_erase.hits);
+    m_erase = {};
+    for (const auto& [page, ids] : hits) {
+        m_dirty_pages.insert(page);
+        if (m_store && !ids.empty())
+            m_store->remove_strokes_inplace(page, ids);
+    }
+    update();
+}
+
+void InkCanvas::lasso_begin_inplace(int page, QPointF page_point)
+{
+    clearSelection();
+    m_lasso = {true, page, {page_point}};
+    ++m_overlay_generation;
+}
+
+void InkCanvas::lasso_extend_inplace(QPointF page_point)
+{
+    if (distance(page_point, m_lasso.points.back()) * m_zoom < 1.5)
+        return;
+    m_lasso.points.push_back(page_point);
+    ++m_overlay_generation;
+}
+
+void InkCanvas::lasso_commit_inplace()
+{
+    const LassoGesture lasso = std::move(m_lasso);
+    m_lasso = {};
+    ++m_overlay_generation;
+    update();
+    if (!m_store || lasso.points.size() < 3)
+        return;
+    const std::vector<Stroke>& strokes = m_store->document().pages[static_cast<std::size_t>(lasso.page)].strokes;
+    const QPolygonF polygon(QList<QPointF>(lasso.points.begin(), lasso.points.end()));
+    const std::vector<std::uint64_t> ids = strokes_in_lasso(strokes, polygon);
+    if (ids.empty())
+        return;
+    Selection selection;
+    selection.page = lasso.page;
+    selection.ids = ids;
+    selection.bounds = selection_bounds(strokes, ids);
+    set_selection_inplace(selection);
+}
+
+void InkCanvas::drag_extend_inplace(QPointF page_point)
+{
+    m_selection.offset = page_point - m_selection.drag_start;
+}
+
+void InkCanvas::drag_commit_inplace()
+{
+    const QPointF offset = m_selection.offset;
+    m_selection.dragging = false;
+    m_selection.offset = QPointF();
+    m_selection.bounds.translate(offset);
+    ++m_overlay_generation;
+    update();
+    if (m_store && !offset.isNull())
+        m_store->move_strokes_inplace(m_selection.page, m_selection.ids, offset);
+}
+
+void InkCanvas::set_selection_inplace(Selection selection)
+{
+    const bool had = has_selection();
+    if (m_selection.page >= 0)
+        m_dirty_pages.insert(m_selection.page);
+    m_selection = std::move(selection);
+    if (m_selection.page >= 0)
+        m_dirty_pages.insert(m_selection.page);
+    ++m_overlay_generation;
+    update();
+    if (had != has_selection())
+        emit hasSelectionChanged();
+}
+
+void InkCanvas::touchEvent(QTouchEvent* event)
+{
+    event->accept();
+    if (pen_near() || pointer_active()) {
+        m_touch = {};
+        return;
+    }
+    if (event->type() == QEvent::TouchEnd || event->type() == QEvent::TouchCancel) {
+        touch_end_inplace();
+        return;
+    }
+    touch_update_inplace(event->points());
+}
+
+void InkCanvas::touchUngrabEvent()
+{
+    m_touch = {};
+}
+
+void InkCanvas::touch_update_inplace(const QList<QEventPoint>& points)
+{
+    std::vector<QPointF> held;
+    for (const QEventPoint& point : points)
+        if (point.state() != QEventPoint::Released && held.size() < 2)
+            held.push_back(point.position());
+    if (held.empty())
+        return;
+    m_flick_timer.stop();
+    const QPointF center = held.size() == 2 ? (held[0] + held[1]) / 2.0 : held[0];
+    const double spread = held.size() == 2 ? std::max(distance(held[0], held[1]), 1.0) : 0.0;
+    const int fingers = static_cast<int>(held.size());
+    if (fingers != m_touch.fingers) {
+        m_touch = {fingers, center, spread, m_zoom, {}};
+        return;
+    }
+    if (fingers == 2)
+        zoomBy(spread / m_touch.start_distance * m_touch.start_zoom / m_zoom, center);
+    scroll_by_inplace(m_touch.last_center - center);
+    m_touch.last_center = center;
+    const qint64 now = m_clock.elapsed();
+    m_touch.samples.emplace_back(now, center);
+    std::erase_if(m_touch.samples, [now](const auto& sample) { return now - sample.first > flick_window_ms; });
+}
+
+void InkCanvas::touch_end_inplace()
+{
+    const TouchGesture touch = std::move(m_touch);
+    m_touch = {};
+    if (touch.fingers != 1 || touch.samples.size() < 2)
+        return;
+    const auto& [first_ms, first_point] = touch.samples.front();
+    const auto& [last_ms, last_point] = touch.samples.back();
+    const auto elapsed = static_cast<double>(std::max<qint64>(last_ms - first_ms, 1));
+    const QPointF velocity = (first_point - last_point) / elapsed;
+    if (std::hypot(velocity.x(), velocity.y()) < flick_min_speed)
+        return;
+    m_flick_velocity = velocity;
+    m_flick_last_ms = m_clock.elapsed();
+    m_flick_timer.start();
+}
+
+void InkCanvas::flick_step_inplace()
+{
+    const qint64 now = m_clock.elapsed();
+    const auto elapsed = static_cast<double>(now - m_flick_last_ms);
+    m_flick_last_ms = now;
+    const QPointF before = m_origin;
+    scroll_by_inplace(m_flick_velocity * elapsed);
+    m_flick_velocity *= std::exp(-elapsed / flick_decay_ms);
+    if (std::hypot(m_flick_velocity.x(), m_flick_velocity.y()) < flick_stop_speed || before == m_origin)
+        m_flick_timer.stop();
+}
+
+void InkCanvas::scroll_by_inplace(QPointF delta)
+{
+    set_view_inplace(m_zoom, m_origin + delta);
+}
+
+void InkCanvas::set_view_inplace(double zoom, QPointF content_origin)
+{
+    const double next_zoom = std::clamp(zoom, min_zoom, max_zoom);
+    const bool zoom_changed = !qFuzzyCompare(next_zoom, m_zoom);
+    m_zoom = next_zoom;
+    if (zoom_changed) {
+        relayout_inplace();
+        m_settle_timer.start();
+    }
+    const QSizeF content = m_layout.content_size;
+    const QPointF clamped(std::clamp(content_origin.x(), 0.0, std::max(0.0, content.width() - width())),
+        std::clamp(content_origin.y(), 0.0, std::max(0.0, content.height() - height())));
+    const QPointF before = m_origin;
+    m_origin = clamped;
+    if (zoom_changed)
+        emit zoomChanged();
+    if (before.x() != m_origin.x())
+        emit contentXChanged();
+    if (before.y() != m_origin.y())
+        emit contentYChanged();
+    update_current_page_inplace();
+    if (!m_settle_timer.isActive())
+        request_rasters_inplace();
+    update();
+}
+
+void InkCanvas::document_reset_inplace()
+{
+    m_renderer->cancel_all();
+    m_rasters.clear();
+    m_render_reset = true;
+    const std::uint64_t generation = m_live.generation + 1;
+    m_live = {};
+    m_live.generation = generation;
+    m_erase = {};
+    m_lasso = {};
+    clearSelection();
+    m_fit_mode = true;
+    m_origin = QPointF();
+    if (width() > 0)
+        m_zoom = std::clamp(fit_width_zoom(page_sizes(), width()), min_zoom, max_zoom);
+    relayout_inplace();
+    emit zoomChanged();
+    emit contentYChanged();
+    set_view_inplace(m_zoom, m_origin);
+}
+
+void InkCanvas::pages_changed_inplace()
+{
+    m_rasters.clear();
+    m_render_reset = true;
+    clearSelection();
+    relayout_inplace();
+    set_view_inplace(m_zoom, m_origin);
+}
+
+void InkCanvas::page_changed_inplace(int page)
+{
+    m_dirty_pages.insert(page);
+    update();
+    if (page != m_selection.page || m_selection.dragging || !m_store)
+        return;
+    const std::vector<Stroke>& strokes = m_store->document().pages[static_cast<std::size_t>(page)].strokes;
+    Selection selection = m_selection;
+    selection.ids = existing_ids(strokes, selection.ids);
+    if (selection.ids.empty()) {
+        clearSelection();
+        return;
+    }
+    selection.bounds = selection_bounds(strokes, selection.ids);
+    set_selection_inplace(selection);
+}
+
+void InkCanvas::relayout_inplace()
+{
+    const double before = m_layout.content_size.height();
+    m_layout = layout_pages(page_sizes(), m_zoom, width());
+    if (before != m_layout.content_size.height())
+        emit contentHeightChanged();
+}
+
+void InkCanvas::update_current_page_inplace()
+{
+    const int page = std::max(0, page_nearest(m_layout, m_origin.y() + height() / 2.0));
+    if (page == m_current_page)
+        return;
+    m_current_page = page;
+    emit currentPageChanged();
+}
+
+std::vector<QSizeF> InkCanvas::page_sizes() const
+{
+    std::vector<QSizeF> sizes;
+    if (!m_store)
+        return sizes;
+    for (const Page& page : m_store->document().pages)
+        sizes.emplace_back(page.width_pt, page.height_pt);
+    return sizes;
+}
+
+std::pair<int, int> InkCanvas::visible_pages() const
+{
+    const int count = static_cast<int>(m_layout.rects.size());
+    if (count == 0)
+        return {0, -1};
+    const int first = std::max(0, page_nearest(m_layout, m_origin.y()));
+    const int last = std::max(first, page_nearest(m_layout, m_origin.y() + height()));
+    return {first, std::min(last, count - 1)};
+}
+
+int InkCanvas::page_for_point(QPointF item_point) const
+{
+    return page_at(m_layout, item_point + m_origin);
+}
+
+std::vector<std::uint64_t> InkCanvas::hidden_ids(int page) const
+{
+    std::vector<std::uint64_t> ids;
+    const auto erased = m_erase.hits.find(page);
+    if (erased != m_erase.hits.end())
+        ids = erased->second;
+    if (m_selection.page == page)
+        ids = merged_ids(std::move(ids), m_selection.ids);
+    return ids;
+}
+
+void InkCanvas::request_rasters_inplace()
+{
+    if (!m_store || !m_window || m_store->document().pdf_path.isEmpty())
+        return;
+    const auto [first, last] = visible_pages();
+    const auto& pages = m_store->document().pages;
+    const float target = std::min(static_cast<float>(m_zoom * m_window->effectiveDevicePixelRatio()), max_raster_ppp);
+    const int count = static_cast<int>(pages.size());
+    for (int page = std::max(0, first - 1); page <= std::min(last + 1, count - 1); ++page) {
+        const int pdf_index = pages[static_cast<std::size_t>(page)].pdf_index;
+        PageRaster& raster = m_rasters[page];
+        if (pdf_index < 0 || std::abs(raster.requested_ppp - target) < 1e-3f)
+            continue;
+        raster.requested_ppp = target;
+        m_renderer->request(m_store->document().pdf_path, pdf_index, target);
+    }
+}
+
+void InkCanvas::raster_ready_inplace(const QString& path, int page, float pixels_per_point, const QImage& image)
+{
+    if (!m_store || path != m_store->document().pdf_path || image.isNull())
+        return;
+    const auto& pages = m_store->document().pages;
+    for (std::size_t i = 0; i < pages.size(); ++i) {
+        if (pages[i].pdf_index != page)
+            continue;
+        const auto found = m_rasters.find(static_cast<int>(i));
+        if (found == m_rasters.end())
+            continue;
+        PageRaster& raster = found->second;
+        if (std::abs(raster.requested_ppp - pixels_per_point) > 1e-3f && raster.shown_ppp > 0)
+            continue;
+        raster.pending = image;
+        update();
+    }
+}
+
+QSGNode* InkCanvas::updatePaintNode(QSGNode* old_node, UpdatePaintNodeData*)
+{
+    auto* root = static_cast<CanvasNode*>(old_node);
+    if (!root)
+        root = new CanvasNode;
+    sync_latency_inplace();
+    set_matrix_inplace(root, translation(-m_origin));
+    sync_pages_inplace(*root);
+    sync_live_inplace(*root);
+    sync_overlay_inplace(*root);
+    return root;
+}
+
+void InkCanvas::sync_pages_inplace(CanvasNode& root)
+{
+    const int count = m_store ? static_cast<int>(m_store->document().pages.size()) : 0;
+    const auto [first, last] = visible_pages();
+    const bool reset = m_render_reset || count != static_cast<int>(m_layout.rects.size());
+    m_render_reset = false;
+    for (auto it = root.pages.begin(); it != root.pages.end();) {
+        if (!reset && it->first >= first - 3 && it->first <= last + 3) {
+            ++it;
+            continue;
+        }
+        root.pages_layer->removeChildNode(it->second.transform);
+        delete it->second.transform;
+        m_rasters.erase(it->first);
+        it = root.pages.erase(it);
+    }
+    if (count != static_cast<int>(m_layout.rects.size()))
+        return;
+    for (int page = std::max(0, first - 1); page <= std::min(last + 1, count - 1); ++page) {
+        if (root.pages.contains(page))
+            continue;
+        PageNodes nodes = make_page_nodes(window(), m_store->document().pages[static_cast<std::size_t>(page)]);
+        root.pages_layer->appendChildNode(nodes.transform);
+        root.pages.emplace(page, std::move(nodes));
+    }
+    const bool idle = !pointer_active() && m_clock.elapsed() - m_last_input_ms > idle_after_ms;
+    for (auto& [page, nodes] : root.pages) {
+        set_matrix_inplace(nodes.transform, page_matrix(m_layout, page, m_zoom));
+        sync_raster_inplace(root, page);
+        if (!nodes.built || m_dirty_pages.contains(page))
+            sync_page_strokes_inplace(root, page);
+        if (!nodes.built || idle)
+            nodes.chunk_slots = with_spares(nodes, std::move(nodes.chunk_slots));
+    }
+    m_dirty_pages.clear();
+}
+
+void InkCanvas::sync_page_strokes_inplace(CanvasNode& root, int page)
+{
+    PageNodes& nodes = root.pages.at(page);
+    const std::vector<Stroke>& strokes = m_store->document().pages[static_cast<std::size_t>(page)].strokes;
+    const std::vector<StrokeChunk> chunks = chunk_strokes(strokes, hidden_ids(page));
+    nodes.chunk_slots = synced_slots(nodes, std::move(nodes.chunk_slots), strokes, chunks);
+    nodes.built = true;
+}
+
+void InkCanvas::sync_raster_inplace(CanvasNode& root, int page)
+{
+    const auto found = m_rasters.find(page);
+    if (found == m_rasters.end() || found->second.pending.isNull())
+        return;
+    PageNodes& nodes = root.pages.at(page);
+    PageRaster& raster = found->second;
+    const Page& model = m_store->document().pages[static_cast<std::size_t>(page)];
+    const bool fresh = !nodes.image;
+    if (fresh) {
+        nodes.image = window()->createImageNode();
+        nodes.image->setOwnsTexture(true);
+        nodes.image->setFiltering(QSGTexture::Linear);
+    }
+    nodes.image->setTexture(window()->createTextureFromImage(raster.pending));
+    nodes.image->setRect(QRectF(0, 0, model.width_pt, model.height_pt));
+    if (fresh)
+        nodes.image_slot->appendChildNode(nodes.image);
+    raster.shown_ppp = static_cast<float>(raster.pending.width()) / std::max(model.width_pt, 1.0f);
+    raster.pending = QImage();
+}
+
+void InkCanvas::sync_live_inplace(CanvasNode& root)
+{
+    const auto target_page = root.pages.find(m_live.page);
+    QSGGeometryNode* target = nullptr;
+    if (!m_live.vertices.empty() && target_page != root.pages.end())
+        target = m_live.stroke.kind == StrokeKind::Pen ? target_page->second.live_pen : target_page->second.live_highlight;
+    const bool live_alive = root.pages.contains(root.live_page);
+    if (root.live && live_alive && root.live != target) {
+        set_geometry_inplace(root.live, colored_geometry({}));
+        root.live_written = 0;
+    }
+    if (root.live != target || !live_alive)
+        root.live_written = 0;
+    root.live = target;
+    root.live_page = target ? m_live.page : -1;
+    if (!target)
+        return;
+    upload_live_inplace(root);
+}
+
+void InkCanvas::upload_live_inplace(CanvasNode& root)
+{
+    const int needed = static_cast<int>(m_live.vertices.size() + m_live.cap.size());
+    if (root.live_generation != m_live.generation)
+        root.live_uploaded = 0;
+    root.live_generation = m_live.generation;
+    if (root.live->geometry()->vertexCount() < needed) {
+        const int capacity = std::max(live_min_capacity, needed * 2);
+        auto geometry = std::make_unique<QSGGeometry>(QSGGeometry::defaultAttributes_ColoredPoint2D(), capacity);
+        geometry->setDrawingMode(QSGGeometry::DrawTriangles);
+        geometry->setVertexDataPattern(QSGGeometry::StreamPattern);
+        std::memset(geometry->vertexData(), 0, static_cast<std::size_t>(capacity) * sizeof(ColoredVertex));
+        root.live->setGeometry(geometry.release());
+        root.live_uploaded = 0;
+        root.live_written = 0;
+    }
+    auto* data = static_cast<ColoredVertex*>(root.live->geometry()->vertexData());
+    const Rgba rgba = rgba_of(m_live.stroke);
+    const int body = static_cast<int>(m_live.vertices.size());
+    for (int i = root.live_uploaded; i < body; ++i)
+        data[i] = colored(m_live.vertices[static_cast<std::size_t>(i)], rgba);
+    for (std::size_t i = 0; i < m_live.cap.size(); ++i)
+        data[body + static_cast<int>(i)] = colored(m_live.cap[i], rgba);
+    if (root.live_written > needed)
+        std::memset(data + needed, 0, static_cast<std::size_t>(root.live_written - needed) * sizeof(ColoredVertex));
+    root.live_uploaded = body;
+    root.live_written = needed;
+    root.live->geometry()->markVertexDataDirty();
+    root.live->markDirty(QSGNode::DirtyGeometry);
+}
+
+void InkCanvas::sync_overlay_inplace(CanvasNode& root)
+{
+    const int page = m_lasso.active ? m_lasso.page : m_selection.page;
+    const bool valid = page >= 0 && page < static_cast<int>(m_layout.rects.size()) && m_store;
+    set_matrix_inplace(root.overlay, valid ? page_matrix(m_layout, page, m_zoom) : QMatrix4x4());
+    set_matrix_inplace(root.selection_shift, translation(m_selection.offset));
+    if (root.overlay_generation == m_overlay_generation)
+        return;
+    root.overlay_generation = m_overlay_generation;
+    set_line_color_inplace(root.lasso, m_accent);
+    set_line_color_inplace(root.selection_frame, m_accent);
+    const double dash = dash_px / m_zoom;
+    const bool lasso = valid && m_lasso.active;
+    set_geometry_inplace(root.lasso, line_geometry(lasso ? dashed_lines(m_lasso.points, dash, false) : std::vector<InkVertex> {}));
+    const bool selected = valid && m_selection.page >= 0;
+    ChunkVertices vertices;
+    std::vector<InkVertex> frame;
+    if (selected) {
+        const std::vector<Stroke>& strokes = m_store->document().pages[static_cast<std::size_t>(page)].strokes;
+        vertices = chunk_vertices(strokes, selected_indices(strokes, m_selection.ids));
+        const double pad = 4.0 / m_zoom;
+        frame = dashed_lines(rect_corners(m_selection.bounds.adjusted(-pad, -pad, pad, pad)), dash, true);
+    }
+    set_geometry_inplace(root.selection_highlight, colored_geometry(vertices.highlight));
+    set_geometry_inplace(root.selection_pen, colored_geometry(vertices.pen));
+    set_geometry_inplace(root.selection_frame, line_geometry(frame));
+}
+
+void InkCanvas::sync_latency_inplace()
+{
+    if (!m_latency.enabled)
+        return;
+    m_latency.synced.insert(m_latency.synced.end(), m_latency.pending.begin(), m_latency.pending.end());
+    m_latency.pending.clear();
+}
+
+void InkCanvas::frame_swapped_inplace()
+{
+    if (m_latency.synced.empty())
+        return;
+    const qint64 now_ns = m_latency.clock.nsecsElapsed();
+    const qint64 now_ms = m_latency.clock.msecsSinceReference() + now_ns / 1000000;
+    for (const LatencyStamp& stamp : m_latency.synced) {
+        m_latency.handler_ms.push_back(static_cast<double>(now_ns - stamp.handled_ns) / 1e6);
+        const qint64 since_event = now_ms - stamp.event_ms;
+        if (since_event >= 0 && since_event < 1000)
+            m_latency.event_ms.push_back(static_cast<double>(since_event));
+    }
+    m_latency.synced.clear();
+    if (now_ns - m_latency.last_report < 2000000000LL)
+        return;
+    m_latency.last_report = now_ns;
+    std::fprintf(stderr, "quill latency: n=%zu handler->swap avg %.2f ms p95 %.2f ms | event->swap avg %.2f ms p95 %.2f ms\n",
+        m_latency.handler_ms.size(), mean(m_latency.handler_ms), percentile(m_latency.handler_ms, 0.95),
+        mean(m_latency.event_ms), percentile(m_latency.event_ms, 0.95));
+    m_latency.handler_ms.clear();
+    m_latency.event_ms.clear();
+}

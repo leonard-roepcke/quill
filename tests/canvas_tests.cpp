@@ -1,0 +1,498 @@
+#include "canvas_tests.h"
+
+#include "documentstore.h"
+#include "inkcanvas.h"
+#include "strokegeometry.h"
+#include <QElapsedTimer>
+#include <QFile>
+#include <QTemporaryDir>
+#include <QPointingDevice>
+#include <QTabletEvent>
+#include <QQuickWindow>
+#include <QSGRendererInterface>
+#include <QTest>
+#include <algorithm>
+#include <cmath>
+#include <memory>
+
+namespace {
+
+Stroke wavy_stroke(std::uint64_t id, int count, QPointF origin, StrokeKind kind = StrokeKind::Pen)
+{
+    Stroke stroke;
+    stroke.id = id;
+    stroke.kind = kind;
+    stroke.width = kind == StrokeKind::Pen ? 1.5f : 12.0f;
+    for (int i = 0; i < count; ++i) {
+        const float step = static_cast<float>(i);
+        stroke.points.push_back({static_cast<float>(origin.x()) + step * 1.3f,
+            static_cast<float>(origin.y()) + 6.0f * std::sin(step * 0.31f + static_cast<float>(id)),
+            0.5f + 0.4f * std::sin(step * 0.17f)});
+    }
+    return stroke;
+}
+
+std::vector<InkPoint> line_points(int count, float pressure)
+{
+    std::vector<InkPoint> points;
+    for (int i = 0; i < count; ++i)
+        points.push_back({static_cast<float>(i) * 4.0f, 10.0f, pressure});
+    return points;
+}
+
+float max_offset_from_line(const std::vector<InkVertex>& vertices, float line_y)
+{
+    float offset = 0;
+    for (const InkVertex& vertex : vertices)
+        offset = std::max(offset, std::abs(vertex.y - line_y));
+    return offset;
+}
+
+Document blank_document(int pages)
+{
+    Document document;
+    for (int i = 0; i < pages; ++i)
+        document.pages.push_back(Page {});
+    return document;
+}
+
+struct CanvasFixture {
+    QQuickWindow window;
+    DocumentStore store;
+    InkCanvas* canvas = nullptr;
+};
+
+std::unique_ptr<CanvasFixture> make_fixture(Document document)
+{
+    auto fixture = std::make_unique<CanvasFixture>();
+    fixture->window.setColor(QColor(40, 40, 40));
+    fixture->window.resize(600, 800);
+    fixture->canvas = new InkCanvas(fixture->window.contentItem());
+    fixture->canvas->setSize(QSizeF(600, 800));
+    fixture->store.reset_inplace(std::move(document));
+    fixture->canvas->set_store(&fixture->store);
+    fixture->window.show();
+    if (!QTest::qWaitForWindowExposed(&fixture->window))
+        return nullptr;
+    return fixture;
+}
+
+int dark_pixels(const QImage& image)
+{
+    int count = 0;
+    for (int y = 0; y < image.height(); ++y)
+        for (int x = 0; x < image.width(); ++x)
+            count += qGray(image.pixel(x, y)) < 80 ? 1 : 0;
+    return count;
+}
+
+QPoint item_point(InkCanvas* canvas, int page, QPointF page_point)
+{
+    return (page_to_content(canvas->page_layout(), page, canvas->zoom(), page_point)
+        - QPointF(canvas->content_x(), canvas->content_y()))
+        .toPoint();
+}
+
+void drag_mouse(QWindow* window, const std::vector<QPoint>& path)
+{
+    QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, path.front());
+    for (std::size_t i = 1; i < path.size(); ++i)
+        QTest::mouseMove(window, path[i]);
+    QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, path.back());
+}
+
+std::vector<QPoint> horizontal_path(QPoint start, int length, int steps)
+{
+    std::vector<QPoint> path;
+    for (int i = 0; i <= steps; ++i)
+        path.push_back(start + QPoint(length * i / steps, (i % 2) * 2));
+    return path;
+}
+
+void send_tablet(QWindow* window, const QPointingDevice* device, QEvent::Type type, QPointF position, double pressure)
+{
+    const Qt::MouseButtons buttons = type == QEvent::TabletRelease ? Qt::NoButton : Qt::LeftButton;
+    QTabletEvent event(type, device, position, window->mapToGlobal(position), pressure, 0, 0, 0, 0, 0, Qt::NoModifier,
+        Qt::LeftButton, buttons);
+    QCoreApplication::sendEvent(window, &event);
+}
+
+void tablet_drag(QWindow* window, const QPointingDevice* device, const std::vector<QPoint>& path, double pressure)
+{
+    send_tablet(window, device, QEvent::TabletPress, path.front(), pressure);
+    for (std::size_t i = 1; i < path.size(); ++i)
+        send_tablet(window, device, QEvent::TabletMove, path[i], pressure);
+    send_tablet(window, device, QEvent::TabletRelease, path.back(), 0);
+}
+
+QByteArray square_pdf()
+{
+    const QByteArray content = "0 0 0 rg 100 300 300 300 re f\n";
+    const QList<QByteArray> objects = {"<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R >>",
+        "<< /Length " + QByteArray::number(content.size()) + " >>\nstream\n" + content + "endstream"};
+    QByteArray pdf = "%PDF-1.4\n";
+    QList<qsizetype> offsets;
+    for (qsizetype i = 0; i < objects.size(); ++i) {
+        offsets.append(pdf.size());
+        pdf += QByteArray::number(i + 1) + " 0 obj\n" + objects[i] + "\nendobj\n";
+    }
+    const qsizetype xref = pdf.size();
+    pdf += "xref\n0 " + QByteArray::number(objects.size() + 1) + "\n0000000000 65535 f \n";
+    for (const qsizetype offset : offsets)
+        pdf += QByteArray::number(offset).rightJustified(10, '0') + " 00000 n \n";
+    pdf += "trailer\n<< /Size " + QByteArray::number(objects.size() + 1) + " /Root 1 0 R >>\nstartxref\n"
+        + QByteArray::number(xref) + "\n%%EOF\n";
+    return pdf;
+}
+
+std::vector<Stroke> page_strokes(int count)
+{
+    std::vector<Stroke> strokes;
+    for (int i = 0; i < count; ++i) {
+        const QPointF origin(20 + (i % 4) * 130, 20 + (i / 4) * 1.6);
+        strokes.push_back(wavy_stroke(static_cast<std::uint64_t>(i + 1), 80, origin));
+    }
+    return strokes;
+}
+
+}
+
+void CanvasTests::single_point_is_a_disc()
+{
+    const auto vertices = tessellate_points({{5, 5, 1}}, TessStyle {});
+    QVERIFY(vertices.size() >= 24);
+    QCOMPARE(vertices.size() % 3, 0u);
+    QVERIFY(max_offset_from_line(vertices, 5) <= 0.76f);
+}
+
+void CanvasTests::straight_line_has_no_joins()
+{
+    const TessStyle style {2.0f, false, 0.04f};
+    const auto single = tessellate_points({{0, 10, 1}}, style);
+    const auto vertices = tessellate_points(line_points(10, 1), style);
+    QCOMPARE(vertices.size(), single.size() * 2 + 9 * 6);
+}
+
+void CanvasTests::tessellation_has_no_nan()
+{
+    std::vector<InkPoint> points = {{0, 0, 0}, {0, 0, 1}, {1, 1, std::nanf("")}, {1, 1.0001f, 2}, {5, -3, -1},
+        {std::nanf(""), 3, 1}, {2, 8, 0.5f}, {2, 8, 0.5f}, {-4, 8, 0.2f}};
+    for (const InkVertex& vertex : tessellate_points(points, TessStyle {}))
+        QVERIFY(std::isfinite(vertex.x) && std::isfinite(vertex.y));
+}
+
+void CanvasTests::width_scales_with_pressure()
+{
+    const TessStyle style {4.0f, true, 0.04f};
+    const float light = max_offset_from_line(tessellate_points(line_points(8, 0.25f), style), 10);
+    const float firm = max_offset_from_line(tessellate_points(line_points(8, 1.0f), style), 10);
+    QVERIFY(std::abs(light - 0.5f) < 0.01f);
+    QVERIFY(std::abs(firm - 2.0f) < 0.01f);
+}
+
+void CanvasTests::highlighter_ignores_pressure()
+{
+    const TessStyle style {12.0f, false, 0.04f};
+    QVERIFY(std::abs(max_offset_from_line(tessellate_points(line_points(8, 0.1f), style), 10) - 6.0f) < 0.01f);
+}
+
+void CanvasTests::incremental_equals_batch()
+{
+    const Stroke stroke = wavy_stroke(7, 200, QPointF(10, 10));
+    const TessStyle style = style_of(stroke);
+    TessTail tail;
+    std::vector<InkVertex> incremental;
+    for (const InkPoint& point : stroke.points) {
+        const TessStep step = tessellate_append(tail, point, style);
+        incremental.insert(incremental.end(), step.vertices.begin(), step.vertices.end());
+        tail = step.tail;
+    }
+    const auto cap = tessellate_cap(tail, style);
+    incremental.insert(incremental.end(), cap.begin(), cap.end());
+    const auto batch = tessellate_stroke(stroke);
+    QCOMPARE(incremental.size(), batch.size());
+    for (std::size_t i = 0; i < batch.size(); ++i)
+        QVERIFY(incremental[i].x == batch[i].x && incremental[i].y == batch[i].y);
+}
+
+void CanvasTests::pressure_smoothing_converges()
+{
+    float pressure = 0.3f;
+    for (int i = 0; i < 30; ++i)
+        pressure = smooth_pressure(pressure, 0.9f);
+    QVERIFY(std::abs(pressure - 0.9f) < 1e-3f);
+    QCOMPARE(pen_pressure(0.0f), 0.3f);
+    QCOMPARE(pen_pressure(1.0f), 1.0f);
+}
+
+void CanvasTests::layout_scales_with_zoom()
+{
+    const std::vector<QSizeF> sizes = {QSizeF(595, 842), QSizeF(842, 595)};
+    const PageLayout layout = layout_pages(sizes, 2.0, 800);
+    QCOMPARE(layout.rects.size(), 2u);
+    QCOMPARE(layout.rects[0].size(), QSizeF(1190, 1684));
+    QCOMPARE(layout.rects[0].top(), page_gap);
+    QCOMPARE(layout.rects[1].top(), page_gap * 2 + 1684);
+    QCOMPARE(layout.content_size.width(), 1684 + 2 * page_gap);
+    QCOMPARE(layout.rects[1].left(), page_gap);
+    QCOMPARE(layout.rects[0].center().x(), layout.rects[1].center().x());
+}
+
+void CanvasTests::fit_width_fills_viewport()
+{
+    const std::vector<QSizeF> sizes = {QSizeF(595, 842)};
+    const double zoom = fit_width_zoom(sizes, 627);
+    QVERIFY(std::abs(zoom - (627 - 2 * page_gap) / 595) < 1e-9);
+    const PageLayout layout = layout_pages(sizes, zoom, 627);
+    QVERIFY(std::abs(layout.rects[0].left() - page_gap) < 1e-9);
+    QVERIFY(std::abs(layout.rects[0].right() - (627 - page_gap)) < 1e-9);
+}
+
+void CanvasTests::hit_page_from_content_point()
+{
+    const PageLayout layout = layout_pages({QSizeF(100, 200), QSizeF(100, 200)}, 1.0, 300);
+    QCOMPARE(page_at(layout, QPointF(150, page_gap + 10)), 0);
+    QCOMPARE(page_at(layout, QPointF(150, page_gap * 2 + 210)), 1);
+    QCOMPARE(page_at(layout, QPointF(150, page_gap + 205)), -1);
+    QCOMPARE(page_at(layout, QPointF(10, page_gap + 10)), -1);
+    QCOMPARE(page_nearest(layout, 0), 0);
+    QCOMPARE(page_nearest(layout, page_gap + 205), 0);
+    QCOMPARE(page_nearest(layout, 1e6), 1);
+    const QPointF page_point = content_to_page(layout, 1, 1.0, QPointF(150, page_gap * 2 + 210));
+    QCOMPARE(page_point, QPointF(50, 10));
+    QCOMPARE(page_to_content(layout, 1, 1.0, page_point), QPointF(150, page_gap * 2 + 210));
+}
+
+void CanvasTests::chunks_survive_removal()
+{
+    std::vector<Stroke> strokes = page_strokes(200);
+    const auto before = chunk_strokes(strokes, {});
+    QVERIFY(before.size() >= 6);
+    strokes.erase(strokes.begin() + 100);
+    const auto after = chunk_strokes(strokes, {});
+    int changed = 0;
+    for (const StrokeChunk& chunk : after)
+        changed += std::none_of(before.begin(), before.end(),
+                       [&chunk](const StrokeChunk& old) { return old.key == chunk.key; })
+            ? 1
+            : 0;
+    QCOMPARE(changed, 1);
+}
+
+void CanvasTests::chunks_skip_hidden_strokes()
+{
+    const std::vector<Stroke> strokes = page_strokes(10);
+    const auto chunks = chunk_strokes(strokes, {3, 4});
+    std::size_t total = 0;
+    for (const StrokeChunk& chunk : chunks) {
+        total += chunk.indices.size();
+        for (const int index : chunk.indices)
+            QVERIFY(strokes[static_cast<std::size_t>(index)].id != 3 && strokes[static_cast<std::size_t>(index)].id != 4);
+    }
+    QCOMPARE(total, 8u);
+}
+
+void CanvasTests::dashed_lines_alternate()
+{
+    const auto vertices = dashed_lines({QPointF(0, 0), QPointF(20, 0)}, 5, false);
+    QCOMPARE(vertices.size(), 4u);
+    QCOMPARE(vertices[1].x, 5.0f);
+    QCOMPARE(vertices[2].x, 10.0f);
+    QCOMPARE(dashed_lines({QPointF(0, 0), QPointF(10, 0), QPointF(10, 10), QPointF(0, 10)}, 5, true).size(), 8u);
+}
+
+void CanvasTests::canvas_mouse_draws_stroke()
+{
+    auto fixture = make_fixture(blank_document(2));
+    QVERIFY(fixture);
+    InkCanvas* canvas = fixture->canvas;
+    canvas->set_pen_width(4);
+    QCOMPARE(canvas->page_layout().rects.size(), 2u);
+    const QImage blank = fixture->window.grabWindow();
+    const int before = dark_pixels(blank);
+    drag_mouse(&fixture->window, horizontal_path(item_point(canvas, 0, QPointF(100, 100)), 200, 20));
+    const auto& strokes = fixture->store.document().pages[0].strokes;
+    QCOMPARE(strokes.size(), 1u);
+    QVERIFY(strokes[0].points.size() >= 10);
+    QCOMPARE(fixture->store.document().pages[1].strokes.size(), 0u);
+    if (fixture->window.rendererInterface()->graphicsApi() == QSGRendererInterface::Software)
+        QSKIP("ink pixels need a hardware scene graph backend; run with QT_QPA_PLATFORM=wayland");
+    const QImage inked = fixture->window.grabWindow();
+    QVERIFY(dark_pixels(inked) > before + 200);
+}
+
+void CanvasTests::canvas_eraser_is_one_undo_step()
+{
+    Document document = blank_document(2);
+    document.pages[0].strokes = {wavy_stroke(1, 40, QPointF(100, 100)), wavy_stroke(2, 40, QPointF(100, 200)),
+        wavy_stroke(3, 40, QPointF(100, 400))};
+    document.next_stroke_id = 4;
+    auto fixture = make_fixture(std::move(document));
+    QVERIFY(fixture);
+    InkCanvas* canvas = fixture->canvas;
+    canvas->set_tool(static_cast<int>(Tool::Eraser));
+    const QPoint top = item_point(canvas, 0, QPointF(120, 80));
+    const QPoint bottom = item_point(canvas, 0, QPointF(120, 230));
+    std::vector<QPoint> path;
+    for (int i = 0; i <= 30; ++i)
+        path.push_back(top + (bottom - top) * i / 30);
+    drag_mouse(&fixture->window, path);
+    const auto& strokes = fixture->store.document().pages[0].strokes;
+    QCOMPARE(strokes.size(), 1u);
+    QCOMPARE(strokes[0].id, 3u);
+    fixture->store.undo();
+    QCOMPARE(fixture->store.document().pages[0].strokes.size(), 3u);
+    QVERIFY(!fixture->store.can_undo());
+}
+
+void CanvasTests::canvas_lasso_moves_selection()
+{
+    Document document = blank_document(1);
+    document.pages[0].strokes = {wavy_stroke(1, 30, QPointF(100, 100)), wavy_stroke(2, 30, QPointF(100, 300))};
+    document.next_stroke_id = 3;
+    auto fixture = make_fixture(std::move(document));
+    QVERIFY(fixture);
+    InkCanvas* canvas = fixture->canvas;
+    canvas->set_tool(static_cast<int>(Tool::Lasso));
+    std::vector<QPoint> loop;
+    for (const QPointF corner : {QPointF(80, 80), QPointF(160, 80), QPointF(160, 130), QPointF(80, 130), QPointF(80, 82)})
+        loop.push_back(item_point(canvas, 0, corner));
+    drag_mouse(&fixture->window, loop);
+    QVERIFY(canvas->has_selection());
+    const float before_x = fixture->store.document().pages[0].strokes[0].points[0].x;
+    const QPoint grab = item_point(canvas, 0, QPointF(118, 100));
+    drag_mouse(&fixture->window, {grab, grab + QPoint(20, 0), grab + QPoint(40, 0)});
+    const auto& strokes = fixture->store.document().pages[0].strokes;
+    QVERIFY(std::abs(strokes[0].points[0].x - before_x - 40 / canvas->zoom()) < 0.5);
+    QCOMPARE(strokes[1].points[0].x, 100.0f);
+    QVERIFY(canvas->has_selection());
+    canvas->deleteSelection();
+    QCOMPARE(fixture->store.document().pages[0].strokes.size(), 1u);
+    QVERIFY(!canvas->has_selection());
+}
+
+void CanvasTests::canvas_zoom_keeps_anchor()
+{
+    auto fixture = make_fixture(blank_document(3));
+    QVERIFY(fixture);
+    InkCanvas* canvas = fixture->canvas;
+    const QPointF anchor(300, 400);
+    const int page = page_at(canvas->page_layout(), anchor + QPointF(canvas->content_x(), canvas->content_y()));
+    const QPointF before = canvas->item_to_page(page, anchor);
+    canvas->zoomBy(1.7, anchor);
+    QVERIFY(std::abs(canvas->zoom() - 1.7 * fit_width_zoom({QSizeF(595, 842)}, 600)) < 1e-6);
+    const QPointF after = canvas->item_to_page(page, anchor);
+    QVERIFY(std::hypot(after.x() - before.x(), after.y() - before.y()) < 1e-6);
+    canvas->scrollToPage(2);
+    QCOMPARE(canvas->current_page(), 2);
+}
+
+void CanvasTests::canvas_tablet_pen_draws_and_eraser_end_erases()
+{
+    auto fixture = make_fixture(blank_document(1));
+    QVERIFY(fixture);
+    InkCanvas* canvas = fixture->canvas;
+    const QPointingDevice pen("pen", 9001, QInputDevice::DeviceType::Stylus, QPointingDevice::PointerType::Pen,
+        QInputDevice::Capability::Position | QInputDevice::Capability::Pressure, 1, 2);
+    const QPointingDevice eraser("eraser", 9001, QInputDevice::DeviceType::Stylus,
+        QPointingDevice::PointerType::Eraser, QInputDevice::Capability::Position | QInputDevice::Capability::Pressure, 1, 2);
+    tablet_drag(&fixture->window, &pen, horizontal_path(item_point(canvas, 0, QPointF(100, 100)), 150, 15), 0.4);
+    const auto& strokes = fixture->store.document().pages[0].strokes;
+    QCOMPARE(strokes.size(), 1u);
+    QCOMPARE(strokes[0].kind, StrokeKind::Pen);
+    QVERIFY(std::abs(strokes[0].points.back().pressure - pen_pressure(0.4f)) < 0.01f);
+    const QPoint top = item_point(canvas, 0, QPointF(150, 80));
+    tablet_drag(&fixture->window, &eraser, {top, top + QPoint(0, 20), top + QPoint(0, 40)}, 0.5);
+    QCOMPARE(fixture->store.document().pages[0].strokes.size(), 0u);
+}
+
+void CanvasTests::canvas_touch_scrolls_without_drawing()
+{
+    auto fixture = make_fixture(blank_document(3));
+    QVERIFY(fixture);
+    InkCanvas* canvas = fixture->canvas;
+    QPointingDevice* screen = QTest::createTouchDevice();
+    QTest::touchEvent(&fixture->window, screen).press(0, QPoint(300, 600));
+    for (int i = 1; i <= 10; ++i)
+        QTest::touchEvent(&fixture->window, screen).move(0, QPoint(300, 600 - i * 30));
+    QTest::touchEvent(&fixture->window, screen).release(0, QPoint(300, 300));
+    QVERIFY(canvas->content_y() >= 250);
+    QCOMPARE(fixture->store.document().pages[0].strokes.size(), 0u);
+    QCOMPARE(fixture->store.document().pages[1].strokes.size(), 0u);
+}
+
+void CanvasTests::canvas_shows_pdf_raster()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("square.pdf"));
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(square_pdf());
+    file.close();
+    Document document;
+    document.pdf_path = path;
+    Page page;
+    page.pdf_index = 0;
+    document.pages.push_back(page);
+    auto fixture = make_fixture(std::move(document));
+    QVERIFY(fixture);
+    const QPoint inside = item_point(fixture->canvas, 0, QPointF(250, 392));
+    QTRY_VERIFY_WITH_TIMEOUT(qGray(fixture->window.grabWindow().pixel(inside)) < 60, 5000);
+    const QPoint outside = item_point(fixture->canvas, 0, QPointF(50, 100));
+    QVERIFY(qGray(fixture->window.grabWindow().pixel(outside)) > 200);
+}
+
+void CanvasTests::benchmark_tessellation()
+{
+    const Stroke stroke = wavy_stroke(1, 400, QPointF(10, 10));
+    const TessStyle style = style_of(stroke);
+    QElapsedTimer timer;
+    timer.start();
+    constexpr int rounds = 200;
+    std::size_t vertex_count = 0;
+    for (int round = 0; round < rounds; ++round) {
+        TessTail tail;
+        for (const InkPoint& point : stroke.points) {
+            const TessStep step = tessellate_append(tail, point, style);
+            tail = step.tail;
+            vertex_count += step.vertices.size() + tessellate_cap(tail, style).size();
+        }
+    }
+    const double append_us = timer.nsecsElapsed() / 1000.0 / (rounds * stroke.points.size());
+    timer.restart();
+    const std::vector<Stroke> strokes = page_strokes(2000);
+    std::size_t page_vertices = 0;
+    for (const Stroke& each : strokes)
+        page_vertices += tessellate_stroke(each).size();
+    const double page_ms = timer.nsecsElapsed() / 1e6;
+    qInfo("append+cap per point: %.3f us; full page tessellation of 2000 strokes x 80 points: %.1f ms (%zu vertices)",
+        append_us, page_ms, page_vertices);
+    QVERIFY(vertex_count > 0);
+    QVERIFY(append_us < 50);
+}
+
+void CanvasTests::benchmark_page_render()
+{
+    Document document = blank_document(1);
+    document.pages[0].strokes = page_strokes(2000);
+    document.next_stroke_id = 2001;
+    QElapsedTimer timer;
+    timer.start();
+    auto fixture = make_fixture(std::move(document));
+    QVERIFY(fixture);
+    fixture->window.grabWindow();
+    const double first_ms = timer.nsecsElapsed() / 1e6;
+    timer.restart();
+    fixture->store.add_stroke_inplace(0, wavy_stroke(0, 80, QPointF(200, 400)));
+    fixture->window.grabWindow();
+    const double add_ms = timer.nsecsElapsed() / 1e6;
+    timer.restart();
+    fixture->window.grabWindow();
+    const double idle_ms = timer.nsecsElapsed() / 1e6;
+    qInfo("offscreen frame with 2000 strokes: first build %.1f ms, after add_stroke %.1f ms, unchanged %.1f ms",
+        first_ms, add_ms, idle_ms);
+    QCOMPARE(fixture->store.document().pages[0].strokes.size(), 2001u);
+}
