@@ -1,4 +1,4 @@
-QT += core gui qml quick quickcontrols2 dbus concurrent testlib
+QT += core gui gui-private qml quick quick-private quickcontrols2 dbus concurrent testlib
 
 CONFIG += c++20 testcase link_pkgconfig
 PKGCONFIG += mupdf

@@ -25,6 +25,8 @@ private slots:
     void canvas_tablet_pen_draws_and_eraser_end_erases();
     void canvas_touch_scrolls_without_drawing();
     void canvas_shows_pdf_raster();
+    void canvas_live_ink_renders_mid_stroke();
+    void canvas_every_tool_previews_mid_gesture();
     void benchmark_tessellation();
     void benchmark_page_render();
 };

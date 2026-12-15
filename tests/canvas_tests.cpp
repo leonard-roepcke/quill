@@ -11,6 +11,9 @@
 #include <QQuickWindow>
 #include <QSGRendererInterface>
 #include <QTest>
+#include <QSGGeometryNode>
+#include <private/qquickitem_p.h>
+#include <qpa/qwindowsysteminterface.h>
 #include <algorithm>
 #include <cmath>
 #include <memory>
@@ -123,6 +126,56 @@ void tablet_drag(QWindow* window, const QPointingDevice* device, const std::vect
     for (std::size_t i = 1; i < path.size(); ++i)
         send_tablet(window, device, QEvent::TabletMove, path[i], pressure);
     send_tablet(window, device, QEvent::TabletRelease, path.back(), 0);
+}
+
+void system_tablet(QWindow* window, const QPointingDevice* device, QPointF position, double pressure, Qt::MouseButtons buttons)
+{
+    QWindowSystemInterface::handleTabletEvent(window, device, position, window->mapToGlobal(position), buttons, pressure,
+        0, 0, 0, 0, 0, Qt::NoModifier);
+    QWindowSystemInterface::flushWindowSystemEvents();
+}
+
+QImage settled_grab(QQuickWindow* window)
+{
+    QImage previous = window->grabWindow();
+    for (int attempt = 0; attempt < 20; ++attempt) {
+        QTest::qWait(60);
+        QImage current = window->grabWindow();
+        if (current.size() == previous.size())
+            return current;
+        previous = std::move(current);
+    }
+    return previous;
+}
+
+int changed_pixels(const QImage& before, const QImage& after)
+{
+    if (before.size() != after.size())
+        return -1;
+    int count = 0;
+    for (int y = 0; y < before.height(); ++y)
+        for (int x = 0; x < before.width(); ++x)
+            count += before.pixel(x, y) != after.pixel(x, y) ? 1 : 0;
+    return count;
+}
+
+int empty_geometry_nodes_below(const QSGNode* node)
+{
+    int count = 0;
+    const bool isolated = node->parent() && node->parent()->type() == QSGNode::ClipNodeType;
+    if (isolated && node->type() == QSGNode::GeometryNodeType) {
+        const auto* geometry_node = static_cast<const QSGGeometryNode*>(node);
+        count += geometry_node->geometry() && geometry_node->geometry()->vertexCount() == 0 ? 1 : 0;
+    }
+    for (const QSGNode* child = node->firstChild(); child; child = child->nextSibling())
+        count += empty_geometry_nodes_below(child);
+    return count;
+}
+
+int empty_geometry_nodes(InkCanvas* canvas)
+{
+    const QSGNode* root = QQuickItemPrivate::get(canvas)->paintNode;
+    return root ? empty_geometry_nodes_below(root) : -1;
 }
 
 QByteArray square_pdf()
@@ -443,6 +496,61 @@ void CanvasTests::canvas_shows_pdf_raster()
     QTRY_VERIFY_WITH_TIMEOUT(qGray(fixture->window.grabWindow().pixel(inside)) < 60, 5000);
     const QPoint outside = item_point(fixture->canvas, 0, QPointF(50, 100));
     QVERIFY(qGray(fixture->window.grabWindow().pixel(outside)) > 200);
+}
+
+void CanvasTests::canvas_live_ink_renders_mid_stroke()
+{
+    auto fixture = make_fixture(blank_document(1));
+    QVERIFY(fixture);
+    InkCanvas* canvas = fixture->canvas;
+    canvas->set_pen_width(4);
+    const QImage blank = settled_grab(&fixture->window);
+    const int empty_before = empty_geometry_nodes(canvas);
+    const QPointingDevice pen("pen", 9002, QInputDevice::DeviceType::Stylus, QPointingDevice::PointerType::Pen,
+        QInputDevice::Capability::Position | QInputDevice::Capability::Pressure, 1, 2);
+    const std::vector<QPoint> path = horizontal_path(item_point(canvas, 0, QPointF(100, 100)), 200, 20);
+    system_tablet(&fixture->window, &pen, path.front(), 0.6, Qt::LeftButton);
+    for (std::size_t i = 1; i < path.size(); ++i)
+        system_tablet(&fixture->window, &pen, path[i], 0.6, Qt::LeftButton);
+    const QImage inked = fixture->window.grabWindow();
+    QCOMPARE(fixture->store.document().pages[0].strokes.size(), 0u);
+    const bool software = fixture->window.rendererInterface()->graphicsApi() == QSGRendererInterface::Software;
+    if (!software)
+        QVERIFY2(changed_pixels(blank, inked) > 200, qPrintable(QString::number(changed_pixels(blank, inked))));
+    QCOMPARE(empty_before, 0);
+    QCOMPARE(empty_geometry_nodes(canvas), 0);
+    system_tablet(&fixture->window, &pen, path.back(), 0, Qt::NoButton);
+    QCOMPARE(fixture->store.document().pages[0].strokes.size(), 1u);
+    if (software)
+        QSKIP("ink pixels need a hardware scene graph backend; run with QT_QPA_PLATFORM=wayland");
+}
+
+void CanvasTests::canvas_every_tool_previews_mid_gesture()
+{
+    if (QGuiApplication::platformName() == QLatin1String("offscreen"))
+        QSKIP("ink pixels need a hardware scene graph backend; run with QT_QPA_PLATFORM=wayland");
+    const std::vector<Tool> tools = {Tool::Pen, Tool::Highlighter, Tool::Lasso, Tool::Eraser};
+    for (const Tool tool : tools) {
+        Document document = blank_document(1);
+        if (tool == Tool::Eraser)
+            document.pages[0].strokes = {wavy_stroke(1, 60, QPointF(160, 60))};
+        document.next_stroke_id = 2;
+        auto fixture = make_fixture(std::move(document));
+        QVERIFY(fixture);
+        InkCanvas* canvas = fixture->canvas;
+        canvas->set_tool(static_cast<int>(tool));
+        canvas->set_pen_width(tool == Tool::Highlighter ? 14 : 4);
+        canvas->set_color(QColor(0x20, 0x40, 0xd0));
+        const QImage blank = settled_grab(&fixture->window);
+        const QPoint top = item_point(canvas, 0, QPointF(200, 30));
+        const QPoint bottom = item_point(canvas, 0, QPointF(260, 120));
+        QTest::mousePress(&fixture->window, Qt::LeftButton, Qt::NoModifier, top);
+        for (int i = 1; i <= 20; ++i)
+            QTest::mouseMove(&fixture->window, top + QPoint((i % 2) * 60, (bottom.y() - top.y()) * i / 20));
+        const QImage mid = fixture->window.grabWindow();
+        QVERIFY2(changed_pixels(blank, mid) > 50, qPrintable(QString::number(static_cast<int>(tool))));
+        QTest::mouseRelease(&fixture->window, Qt::LeftButton, Qt::NoModifier, bottom);
+    }
 }
 
 void CanvasTests::benchmark_tessellation()

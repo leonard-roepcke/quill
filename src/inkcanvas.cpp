@@ -36,6 +36,7 @@ constexpr double flick_min_speed = 0.25;
 constexpr double flick_stop_speed = 0.02;
 constexpr double flick_decay_ms = 325.0;
 constexpr int live_min_capacity = 4096;
+constexpr float placeholder_coordinate = -1e6f;
 constexpr int highlighter_alpha = 0x66;
 constexpr std::size_t min_spare_slots = 2;
 constexpr std::size_t added_spare_slots = 6;
@@ -165,24 +166,36 @@ QSGMaterial* material_for(StrokeKind kind)
     return new QSGVertexColorMaterial;
 }
 
+std::vector<ColoredVertex> placeholder_triangle()
+{
+    ColoredVertex vertex;
+    vertex.set(placeholder_coordinate, placeholder_coordinate, 0, 0, 0, 0);
+    return {vertex, vertex, vertex};
+}
+
+std::vector<InkVertex> placeholder_line()
+{
+    return {{placeholder_coordinate, placeholder_coordinate}, {placeholder_coordinate, placeholder_coordinate}};
+}
+
 std::unique_ptr<QSGGeometry> colored_geometry(const std::vector<ColoredVertex>& vertices)
 {
+    const std::vector<ColoredVertex> filled = vertices.empty() ? placeholder_triangle() : vertices;
     auto geometry = std::make_unique<QSGGeometry>(QSGGeometry::defaultAttributes_ColoredPoint2D(),
-        static_cast<int>(vertices.size()));
+        static_cast<int>(filled.size()));
     geometry->setDrawingMode(QSGGeometry::DrawTriangles);
-    if (!vertices.empty())
-        std::memcpy(geometry->vertexData(), vertices.data(), vertices.size() * sizeof(ColoredVertex));
+    std::memcpy(geometry->vertexData(), filled.data(), filled.size() * sizeof(ColoredVertex));
     return geometry;
 }
 
 std::unique_ptr<QSGGeometry> line_geometry(const std::vector<InkVertex>& vertices)
 {
+    const std::vector<InkVertex> filled = vertices.empty() ? placeholder_line() : vertices;
     auto geometry = std::make_unique<QSGGeometry>(QSGGeometry::defaultAttributes_Point2D(),
-        static_cast<int>(vertices.size()));
+        static_cast<int>(filled.size()));
     geometry->setDrawingMode(QSGGeometry::DrawLines);
     geometry->setLineWidth(1);
-    if (!vertices.empty())
-        std::memcpy(geometry->vertexData(), vertices.data(), vertices.size() * sizeof(InkVertex));
+    std::memcpy(geometry->vertexData(), filled.data(), filled.size() * sizeof(InkVertex));
     return geometry;
 }
 
@@ -190,6 +203,35 @@ void set_geometry_inplace(QSGGeometryNode* node, std::unique_ptr<QSGGeometry> ge
 {
     node->setGeometry(geometry.release());
     node->markDirty(QSGNode::DirtyGeometry);
+}
+
+std::unique_ptr<QSGGeometry> stream_geometry(int capacity)
+{
+    auto geometry = std::make_unique<QSGGeometry>(QSGGeometry::defaultAttributes_ColoredPoint2D(), capacity);
+    geometry->setDrawingMode(QSGGeometry::DrawTriangles);
+    geometry->setVertexDataPattern(QSGGeometry::StreamPattern);
+    std::memset(geometry->vertexData(), 0, static_cast<std::size_t>(capacity) * sizeof(ColoredVertex));
+    return geometry;
+}
+
+void zero_vertices_inplace(QSGGeometryNode* node, int count)
+{
+    QSGGeometry* geometry = node->geometry();
+    const int clamped = std::min(count, geometry->vertexCount());
+    if (clamped <= 0)
+        return;
+    std::memset(geometry->vertexData(), 0, static_cast<std::size_t>(clamped) * sizeof(ColoredVertex));
+    geometry->markVertexDataDirty();
+    node->markDirty(QSGNode::DirtyGeometry);
+}
+
+QSGGeometryNode* live_node(StrokeKind kind)
+{
+    auto node = std::make_unique<QSGGeometryNode>();
+    node->setGeometry(stream_geometry(live_min_capacity).release());
+    node->setMaterial(material_for(kind));
+    node->setFlags(QSGNode::OwnsGeometry | QSGNode::OwnsMaterial);
+    return node.release();
 }
 
 QSGGeometryNode* colored_node(StrokeKind kind)
@@ -338,9 +380,9 @@ PageNodes make_page_nodes(QQuickWindow* window, const Page& page)
     const auto gray = static_cast<int>(template_line_gray * 255);
     nodes.transform->appendChildNode(line_node(template_vertices(page), QColor(gray, gray, gray)));
     nodes.highlight_layer = appended_node(nodes.transform);
-    nodes.live_highlight = appended_isolated(nodes.transform, colored_node(StrokeKind::Highlighter));
+    nodes.live_highlight = appended_isolated(nodes.transform, live_node(StrokeKind::Highlighter));
     nodes.pen_layer = appended_node(nodes.transform);
-    nodes.live_pen = appended_isolated(nodes.transform, colored_node(StrokeKind::Pen));
+    nodes.live_pen = appended_isolated(nodes.transform, live_node(StrokeKind::Pen));
     return nodes;
 }
 
@@ -1402,7 +1444,7 @@ void InkCanvas::sync_live_inplace(CanvasNode& root)
         target = m_live.stroke.kind == StrokeKind::Pen ? target_page->second.live_pen : target_page->second.live_highlight;
     const bool live_alive = root.pages.contains(root.live_page);
     if (root.live && live_alive && root.live != target) {
-        set_geometry_inplace(root.live, colored_geometry({}));
+        zero_vertices_inplace(root.live, root.live_written);
         root.live_written = 0;
     }
     if (root.live != target || !live_alive)
@@ -1421,12 +1463,7 @@ void InkCanvas::upload_live_inplace(CanvasNode& root)
         root.live_uploaded = 0;
     root.live_generation = m_live.generation;
     if (root.live->geometry()->vertexCount() < needed) {
-        const int capacity = std::max(live_min_capacity, needed * 2);
-        auto geometry = std::make_unique<QSGGeometry>(QSGGeometry::defaultAttributes_ColoredPoint2D(), capacity);
-        geometry->setDrawingMode(QSGGeometry::DrawTriangles);
-        geometry->setVertexDataPattern(QSGGeometry::StreamPattern);
-        std::memset(geometry->vertexData(), 0, static_cast<std::size_t>(capacity) * sizeof(ColoredVertex));
-        root.live->setGeometry(geometry.release());
+        root.live->setGeometry(stream_geometry(std::max(live_min_capacity, needed * 2)).release());
         root.live_uploaded = 0;
         root.live_written = 0;
     }
