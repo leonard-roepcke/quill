@@ -1,0 +1,193 @@
+#include "backend.h"
+
+#include "exporter.h"
+#include "storage.h"
+#include <QDateTime>
+#include <QFileInfo>
+#include <QUrl>
+#include <QtConcurrent>
+
+BackendPaths default_backend_paths()
+{
+    return { default_recent_path(), default_notebook_directory() };
+}
+
+QString local_path_from(const QString& path_or_url)
+{
+    const QUrl url(path_or_url);
+    if (url.isLocalFile())
+        return QFileInfo(url.toLocalFile()).absoluteFilePath();
+    return QFileInfo(path_or_url).absoluteFilePath();
+}
+
+QString document_title(const Document& document)
+{
+    const QString path = document.pdf_path.isEmpty() ? document.sidecar_path : document.pdf_path;
+    const QFileInfo info(path);
+    return document.pdf_path.isEmpty() ? info.completeBaseName() : info.fileName();
+}
+
+Backend::Backend(FilePicker* picker, BackendPaths paths, QObject* parent)
+    : QObject(parent)
+    , m_picker(picker)
+    , m_paths(std::move(paths))
+    , m_recent(load_recent(m_paths.recent_file))
+{
+    m_status_clear.setSingleShot(true);
+    m_status_clear.setInterval(4000);
+    connect(&m_status_clear, &QTimer::timeout, this, [this] { report({}); });
+    connect(&m_store, &DocumentStore::saveFailed, this, &Backend::report);
+    connect(&m_export_watcher, &QFutureWatcher<std::optional<QString>>::finished, this,
+        &Backend::finish_export_inplace);
+    if (!m_picker)
+        return;
+    connect(m_picker, &FilePicker::openSelected, this, [this](const QUrl& url) { open(url.toString()); });
+    connect(m_picker, &FilePicker::failed, this, &Backend::report);
+}
+
+Backend::~Backend()
+{
+    m_export_watcher.waitForFinished();
+    m_store.flush();
+}
+
+DocumentStore* Backend::store()
+{
+    return &m_store;
+}
+
+bool Backend::has_document() const
+{
+    return m_has_document;
+}
+
+QString Backend::title() const
+{
+    return m_has_document ? document_title(m_store.document()) : QStringLiteral("Quill");
+}
+
+QString Backend::document_path() const
+{
+    return m_document_path;
+}
+
+QStringList Backend::recent_files() const
+{
+    return m_recent;
+}
+
+QString Backend::status_message() const
+{
+    return m_status;
+}
+
+bool Backend::exporting() const
+{
+    return m_export_watcher.isRunning();
+}
+
+void Backend::report(const QString& message)
+{
+    if (!message.isEmpty())
+        m_status_clear.start();
+    if (message == m_status)
+        return;
+    m_status = message;
+    emit statusMessageChanged();
+}
+
+void Backend::remember_inplace(const QString& path)
+{
+    m_recent = with_recent(m_recent, path);
+    if (const auto error = save_recent(m_paths.recent_file, m_recent))
+        report(*error);
+    emit recentFilesChanged();
+}
+
+void Backend::forgetRecent(const QString& path)
+{
+    m_recent.removeAll(path);
+    save_recent(m_paths.recent_file, m_recent);
+    emit recentFilesChanged();
+}
+
+bool Backend::open(const QString& path_or_url)
+{
+    const QString path = local_path_from(path_or_url);
+    if (!QFileInfo::exists(path)) {
+        report(tr("%1 does not exist").arg(path));
+        return false;
+    }
+    auto document = load_document(path);
+    if (!document) {
+        report(tr("Cannot open %1").arg(QFileInfo(path).fileName()));
+        return false;
+    }
+    m_store.reset_inplace(std::move(*document));
+    m_has_document = true;
+    m_document_path = path;
+    remember_inplace(path);
+    emit documentChanged();
+    return true;
+}
+
+bool Backend::newNotebook(int page_template)
+{
+    const auto clamped = std::clamp(page_template, 0, static_cast<int>(PageTemplate::Grid));
+    const QString stem = tr("Notebook %1").arg(QDateTime::currentDateTime().toString("yyyy-MM-dd HHmm"));
+    const QString path = unique_notebook_path(m_paths.notebook_directory, stem);
+    const Document document = new_notebook(path, static_cast<PageTemplate>(clamped));
+    if (const auto error = save_document(document)) {
+        report(*error);
+        return false;
+    }
+    m_store.reset_inplace(document);
+    m_has_document = true;
+    m_document_path = path;
+    remember_inplace(path);
+    emit documentChanged();
+    return true;
+}
+
+void Backend::openPicker()
+{
+    if (!m_picker) {
+        report(tr("No file picker is available."));
+        return;
+    }
+    m_picker->open_document();
+}
+
+void Backend::exportPdf()
+{
+    if (!m_has_document || exporting())
+        return;
+    m_store.flush();
+    m_export_path = export_path_for(m_store.document());
+    const Document snapshot = m_store.document();
+    const QString target = m_export_path;
+    report(tr("Exporting…"));
+    m_export_watcher.setFuture(QtConcurrent::run([snapshot, target] { return export_pdf(snapshot, target); }));
+    emit exportingChanged();
+}
+
+void Backend::finish_export_inplace()
+{
+    const auto error = m_export_watcher.result();
+    emit exportingChanged();
+    if (error) {
+        report(tr("Export failed: %1").arg(*error));
+        emit exportFailed(*error);
+        return;
+    }
+    report(tr("Exported to %1").arg(QFileInfo(m_export_path).fileName()));
+    emit exported(m_export_path);
+}
+
+void Backend::closeDocument()
+{
+    m_store.flush();
+    m_has_document = false;
+    m_document_path.clear();
+    emit documentChanged();
+}

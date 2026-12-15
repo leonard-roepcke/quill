@@ -1,0 +1,320 @@
+#include "documentstore.h"
+
+#include "storage.h"
+#include <algorithm>
+
+namespace {
+
+bool contains_id(const std::vector<std::uint64_t>& ids, std::uint64_t id)
+{
+    return std::find(ids.begin(), ids.end(), id) != ids.end();
+}
+
+std::vector<std::uint64_t> ids_of(const std::vector<std::pair<std::size_t, Stroke>>& strokes)
+{
+    std::vector<std::uint64_t> ids;
+    ids.reserve(strokes.size());
+    for (const auto& entry : strokes)
+        ids.push_back(entry.second.id);
+    return ids;
+}
+
+std::vector<Stroke> insert_strokes(std::vector<Stroke> strokes, const std::vector<std::pair<std::size_t, Stroke>>& entries)
+{
+    for (const auto& [index, stroke] : entries) {
+        const auto position = std::min(index, strokes.size());
+        strokes.insert(strokes.begin() + static_cast<std::ptrdiff_t>(position), stroke);
+    }
+    return strokes;
+}
+
+std::vector<Stroke> erase_strokes(std::vector<Stroke> strokes, const std::vector<std::uint64_t>& ids)
+{
+    std::erase_if(strokes, [&ids](const Stroke& stroke) { return contains_id(ids, stroke.id); });
+    return strokes;
+}
+
+std::vector<Stroke> shift_strokes(std::vector<Stroke> strokes, const std::vector<std::uint64_t>& ids, QPointF delta_pt)
+{
+    const auto delta_x = static_cast<float>(delta_pt.x());
+    const auto delta_y = static_cast<float>(delta_pt.y());
+    for (auto& stroke : strokes) {
+        if (!contains_id(ids, stroke.id))
+            continue;
+        for (auto& point : stroke.points) {
+            point.x += delta_x;
+            point.y += delta_y;
+        }
+    }
+    return strokes;
+}
+
+std::vector<std::pair<std::size_t, Stroke>> indexed_strokes(const std::vector<Stroke>& strokes,
+    const std::vector<std::uint64_t>& ids)
+{
+    std::vector<std::pair<std::size_t, Stroke>> entries;
+    for (std::size_t i = 0; i < strokes.size(); ++i)
+        if (contains_id(ids, strokes[i].id))
+            entries.emplace_back(i, strokes[i]);
+    return entries;
+}
+
+bool has_page(const Document& document, int page)
+{
+    return page >= 0 && page < static_cast<int>(document.pages.size());
+}
+
+template <typename Transform>
+Document transform_page_strokes(Document document, int page, Transform transform)
+{
+    if (!has_page(document, page))
+        return document;
+    auto& strokes = document.pages[static_cast<std::size_t>(page)].strokes;
+    strokes = transform(std::move(strokes));
+    return document;
+}
+
+std::vector<Stroke> forward_strokes(std::vector<Stroke> strokes, const Command& command)
+{
+    using Kind = Command::Kind;
+    switch (command.kind) {
+    case Kind::AddStrokes:
+        return insert_strokes(std::move(strokes), command.strokes);
+    case Kind::RemoveStrokes:
+        return erase_strokes(std::move(strokes), ids_of(command.strokes));
+    case Kind::MoveStrokes:
+        return shift_strokes(std::move(strokes), command.ids, command.delta_pt);
+    case Kind::InsertPage:
+        break;
+    }
+    return strokes;
+}
+
+std::vector<Stroke> backward_strokes(std::vector<Stroke> strokes, const Command& command)
+{
+    using Kind = Command::Kind;
+    switch (command.kind) {
+    case Kind::AddStrokes:
+        return erase_strokes(std::move(strokes), ids_of(command.strokes));
+    case Kind::RemoveStrokes:
+        return insert_strokes(std::move(strokes), command.strokes);
+    case Kind::MoveStrokes:
+        return shift_strokes(std::move(strokes), command.ids, -command.delta_pt);
+    case Kind::InsertPage:
+        break;
+    }
+    return strokes;
+}
+
+Document insert_page(Document document, int index, const Page& page)
+{
+    const auto position = std::clamp(index, 0, static_cast<int>(document.pages.size()));
+    document.pages.insert(document.pages.begin() + position, page);
+    return document;
+}
+
+Document erase_page(Document document, int index)
+{
+    if (has_page(document, index))
+        document.pages.erase(document.pages.begin() + index);
+    return document;
+}
+
+}
+
+Document apply_command(Document document, const Command& command)
+{
+    if (command.kind == Command::Kind::InsertPage)
+        return insert_page(std::move(document), command.page, command.inserted_page);
+    return transform_page_strokes(std::move(document), command.page,
+        [&command](std::vector<Stroke> strokes) { return forward_strokes(std::move(strokes), command); });
+}
+
+Document revert_command(Document document, const Command& command)
+{
+    if (command.kind == Command::Kind::InsertPage)
+        return erase_page(std::move(document), command.page);
+    return transform_page_strokes(std::move(document), command.page,
+        [&command](std::vector<Stroke> strokes) { return backward_strokes(std::move(strokes), command); });
+}
+
+DocumentStore::DocumentStore(QObject* parent)
+    : QObject(parent)
+{
+    m_autosave.setSingleShot(true);
+    m_autosave.setInterval(800);
+    connect(&m_autosave, &QTimer::timeout, this, &DocumentStore::flush);
+    connect(this, &DocumentStore::changed, this, [this] {
+        m_dirty = true;
+        m_autosave.start();
+    });
+}
+
+DocumentStore::~DocumentStore()
+{
+    flush();
+}
+
+const Document& DocumentStore::document() const
+{
+    return m_document;
+}
+
+int DocumentStore::page_count() const
+{
+    return static_cast<int>(m_document.pages.size());
+}
+
+bool DocumentStore::can_undo() const
+{
+    return !m_undo.empty();
+}
+
+bool DocumentStore::can_redo() const
+{
+    return !m_redo.empty();
+}
+
+bool DocumentStore::dirty() const
+{
+    return m_dirty;
+}
+
+bool DocumentStore::valid_page(int page) const
+{
+    return has_page(m_document, page);
+}
+
+void DocumentStore::set_autosave_delay_inplace(int milliseconds)
+{
+    m_autosave.setInterval(milliseconds);
+}
+
+void DocumentStore::reset_inplace(Document document)
+{
+    flush();
+    m_document = std::move(document);
+    m_undo.clear();
+    m_redo.clear();
+    m_dirty = false;
+    emit documentReset();
+    emit pageCountChanged();
+    emit historyChanged();
+}
+
+void DocumentStore::announce(const Command& command)
+{
+    if (command.kind == Command::Kind::InsertPage) {
+        emit pagesChanged();
+        emit pageCountChanged();
+    } else {
+        emit pageChanged(command.page);
+    }
+    emit historyChanged();
+    emit changed();
+}
+
+void DocumentStore::record_inplace(Command command)
+{
+    m_document = apply_command(std::move(m_document), command);
+    m_undo.push_back(std::move(command));
+    m_redo.clear();
+    announce(m_undo.back());
+}
+
+std::uint64_t DocumentStore::add_stroke_inplace(int page, Stroke stroke)
+{
+    if (!valid_page(page) || stroke.points.empty())
+        return 0;
+    stroke.id = m_document.next_stroke_id++;
+    const auto id = stroke.id;
+    Command command;
+    command.kind = Command::Kind::AddStrokes;
+    command.page = page;
+    command.strokes.emplace_back(m_document.pages[static_cast<std::size_t>(page)].strokes.size(), std::move(stroke));
+    record_inplace(std::move(command));
+    return id;
+}
+
+void DocumentStore::remove_strokes_inplace(int page, const std::vector<std::uint64_t>& ids)
+{
+    if (!valid_page(page))
+        return;
+    auto entries = indexed_strokes(m_document.pages[static_cast<std::size_t>(page)].strokes, ids);
+    if (entries.empty())
+        return;
+    Command command;
+    command.kind = Command::Kind::RemoveStrokes;
+    command.page = page;
+    command.strokes = std::move(entries);
+    record_inplace(std::move(command));
+}
+
+void DocumentStore::move_strokes_inplace(int page, const std::vector<std::uint64_t>& ids, QPointF delta_pt)
+{
+    if (!valid_page(page) || delta_pt.isNull())
+        return;
+    const auto entries = indexed_strokes(m_document.pages[static_cast<std::size_t>(page)].strokes, ids);
+    if (entries.empty())
+        return;
+    Command command;
+    command.kind = Command::Kind::MoveStrokes;
+    command.page = page;
+    command.ids = ids_of(entries);
+    command.delta_pt = delta_pt;
+    record_inplace(std::move(command));
+}
+
+void DocumentStore::insertBlankPage(int after_page, int page_template)
+{
+    const auto clamped_template = std::clamp(page_template, 0, static_cast<int>(PageTemplate::Grid));
+    Command command;
+    command.kind = Command::Kind::InsertPage;
+    command.page = std::clamp(after_page + 1, 0, page_count());
+    command.inserted_page = blank_page(static_cast<PageTemplate>(clamped_template));
+    record_inplace(std::move(command));
+}
+
+void DocumentStore::undo()
+{
+    if (m_undo.empty())
+        return;
+    Command command = std::move(m_undo.back());
+    m_undo.pop_back();
+    m_document = revert_command(std::move(m_document), command);
+    m_redo.push_back(std::move(command));
+    announce(m_redo.back());
+}
+
+void DocumentStore::redo()
+{
+    if (m_redo.empty())
+        return;
+    Command command = std::move(m_redo.back());
+    m_redo.pop_back();
+    m_document = apply_command(std::move(m_document), command);
+    m_undo.push_back(std::move(command));
+    announce(m_undo.back());
+}
+
+bool DocumentStore::flush()
+{
+    m_autosave.stop();
+    if (!m_dirty)
+        return true;
+    const auto error = save_document(m_document);
+    if (error) {
+        emit saveFailed(*error);
+        return false;
+    }
+    m_dirty = false;
+    emit saved();
+    return true;
+}
+
+int DocumentStore::pageTemplateAt(int page) const
+{
+    if (!valid_page(page))
+        return static_cast<int>(PageTemplate::Blank);
+    return static_cast<int>(m_document.pages[static_cast<std::size_t>(page)].page_template);
+}
