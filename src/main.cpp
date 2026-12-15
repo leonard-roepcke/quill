@@ -1,0 +1,85 @@
+#include <QGuiApplication>
+#include <QIcon>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQuickStyle>
+#include <QQuickWindow>
+#include <QSurfaceFormat>
+#include <QUrl>
+
+#include "backend.h"
+#include "cli.h"
+#include "inkcanvas.h"
+#include "portalfilepicker.h"
+#include "theme.h"
+#include "translator.h"
+
+namespace {
+
+void configure_rendering()
+{
+    if (qEnvironmentVariableIsEmpty("QSG_RENDER_LOOP"))
+        qputenv("QSG_RENDER_LOOP", "threaded");
+    QSurfaceFormat format = QSurfaceFormat::defaultFormat();
+    format.setSwapInterval(1);
+    QSurfaceFormat::setDefaultFormat(format);
+}
+
+QStringList raw_arguments(int argc, char* argv[])
+{
+    QStringList arguments;
+    for (int i = 0; i < argc; ++i)
+        arguments.append(QString::fromLocal8Bit(argv[i]));
+    return arguments;
+}
+
+int run_headless(int argc, char* argv[], const QStringList& arguments)
+{
+    qputenv("QT_QPA_PLATFORM", "offscreen");
+    QGuiApplication app(argc, argv);
+    app.setApplicationName("quill");
+    return run_cli(arguments);
+}
+
+int run_gui(int argc, char* argv[], const QString& file)
+{
+    configure_rendering();
+    QGuiApplication app(argc, argv);
+    app.setApplicationName("quill");
+    app.setApplicationVersion("0.1.0");
+    app.setDesktopFileName("quill");
+    app.setWindowIcon(QIcon::fromTheme("quill"));
+    QQuickStyle::setStyle("Material");
+
+    Translator translator;
+    app.installTranslator(&translator);
+    Theme theme;
+    PortalFilePicker picker;
+    Backend backend(&picker);
+    if (!file.isEmpty())
+        backend.open(file);
+
+    qmlRegisterType<InkCanvas>("Quill", 1, 0, "InkCanvas");
+    qmlRegisterUncreatableType<DocumentStore>("Quill", 1, 0, "DocumentStore", "Owned by the backend");
+
+    QQmlApplicationEngine engine;
+    QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
+    QObject::connect(&app, &QGuiApplication::aboutToQuit, backend.store(), &DocumentStore::flush);
+    engine.rootContext()->setContextProperty("translator", &translator);
+    engine.rootContext()->setContextProperty("theme", &theme);
+    engine.rootContext()->setContextProperty("backend", &backend);
+    engine.load(QUrl("qrc:/Main.qml"));
+    if (engine.rootObjects().isEmpty())
+        return 1;
+    return app.exec();
+}
+
+}
+
+int main(int argc, char* argv[])
+{
+    const QStringList arguments = raw_arguments(argc, argv);
+    if (is_headless_command(arguments))
+        return run_headless(argc, argv, arguments);
+    return run_gui(argc, argv, gui_file_argument(arguments));
+}

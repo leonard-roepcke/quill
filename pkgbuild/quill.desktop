@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Quill
+Comment=Annotate PDFs and take handwritten notes
+Comment[de]=PDFs annotieren und handschriftliche Notizen machen
+Exec=quill open %f
+Icon=quill
+Terminal=false
+MimeType=application/pdf;
+Categories=Office;Graphics;
+StartupWMClass=quill

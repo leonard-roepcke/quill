@@ -1,0 +1,52 @@
+# Quill
+
+Native, low-latency PDF annotation and handwritten notes for Omarchy. Built with C++20, Qt Quick and MuPDF.
+
+- Open a PDF and write on it with pen, highlighter, stroke eraser and lasso. The original is never modified.
+- Start a notebook with blank, lined or grid pages and add pages as you go.
+- Everything autosaves beside the document: `foo.pdf` keeps its ink in `foo.pdf.quill`, notebooks are `name.quill`
+  (new ones land in `~/Documents/Quill`).
+- `Ctrl+E` exports `foo.annotated.pdf` with the original pages kept as vectors and the ink drawn on top.
+- The pen's eraser end always erases; fingers scroll and pinch-zoom, never draw.
+
+## Shortcuts
+
+| Key | Action |
+| --- | --- |
+| `P` / `H` / `E` / `L` | Pen, highlighter, eraser, lasso |
+| `1` – `5` | Pick a color |
+| `Ctrl+Z` | Undo |
+| `Ctrl+Shift+Z` / `Ctrl+Y` | Redo |
+| `Delete` | Delete the lasso selection |
+| `Ctrl+=` / `Ctrl+-` | Zoom in and out |
+| `Ctrl+0` | Fit width |
+| `Ctrl+O` | Open a PDF or notebook |
+| `Ctrl+N` | New lined notebook |
+| `Ctrl+E` | Export PDF |
+| `?` | Show all shortcuts |
+| `Q` / `Ctrl+Q` | Quit |
+
+## Command line
+
+```sh
+quill open lecture.pdf
+quill export lecture.pdf -o out.pdf --json
+quill info lecture.pdf --json
+quill skill install
+```
+
+Headless commands need no display, exit 0 or 1 and print errors on stderr.
+
+## Build
+
+```sh
+bin/build     # build/quill
+bin/test      # Qt Test suites, offscreen
+bin/install   # makepkg -fsi, adds Quill to the app launcher
+```
+
+Needs `qt6-base`, `qt6-declarative`, `qt6-wayland` and `libmupdf`. Set `QUILL_LATENCY=1` to log input-to-frame latency.
+
+## License
+
+MIT. The theme, translator and portal file picker follow Omacut and Monologue by David Heinemeier Hansson (MIT).

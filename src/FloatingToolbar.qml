@@ -1,0 +1,104 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Controls.Material
+import QtQuick.Layouts
+
+Rectangle {
+    id: bar
+    required property var editor
+    readonly property var icons: ({
+        home: "M4 12 L12 4 L20 12 M6 10 V20 H18 V10",
+        pen: "M4 20 L8 19 L19 8 L16 5 L5 16 Z M14 7 L17 10",
+        highlighter: "M7 13 L14 6 L18 10 L11 17 Z M7 13 L5 19 L11 17 M4 21 H20",
+        eraser: "M4 15 L12 7 L18 13 L12 19 H8 Z M8 11 L14 17 M12 19 H20",
+        lasso: "M12 4 C18 4 21 7 21 10 C21 13 17 15 12 15 C7 15 3 13 3 10 C3 7 6 4 12 4 Z M8 15 C6 17 7 20 10 20",
+        undo: "M9 6 L4 11 L9 16 M4 11 H15 C18 11 20 13 20 16 V18",
+        redo: "M15 6 L20 11 L15 16 M20 11 H9 C6 11 4 13 4 16 V18",
+        addPage: "M6 3 H14 L18 7 V21 H6 Z M12 10 V17 M8.5 13.5 H15.5",
+        exportPdf: "M12 3 V15 M7 10 L12 15 L17 10 M5 20 H19"
+    })
+
+    implicitWidth: row.implicitWidth + 12
+    implicitHeight: 42
+    radius: theme.radius
+    color: "#1b1b1f"
+    border.color: "#2c2c32"
+    border.width: 1
+    opacity: 0.96
+
+    RowLayout {
+        id: row
+        anchors.centerIn: parent
+        spacing: 2
+
+        BarButton { iconPath: bar.icons.home; tip: qsTr("Close document"); onClicked: backend.closeDocument() }
+        ToolbarDivider {}
+        Repeater {
+            model: [
+                { icon: bar.icons.pen, tip: qsTr("Pen (P)") },
+                { icon: bar.icons.highlighter, tip: qsTr("Highlighter (H)") },
+                { icon: bar.icons.eraser, tip: qsTr("Eraser (E)") },
+                { icon: bar.icons.lasso, tip: qsTr("Lasso (L)") }
+            ]
+            BarButton {
+                required property var modelData
+                required property int index
+                iconPath: modelData.icon
+                tip: modelData.tip
+                active: bar.editor.tool === index
+                onClicked: bar.editor.tool = index
+            }
+        }
+        ToolbarDivider { visible: bar.editor.usesColor }
+        Repeater {
+            model: bar.editor.usesColor ? bar.editor.swatches : []
+            ColorSwatch {
+                required property var modelData
+                required property int index
+                swatch: modelData
+                active: bar.editor.colorIndex === index
+                onClicked: bar.editor.selectColor(index)
+            }
+        }
+        ToolbarDivider { visible: bar.editor.usesWidth }
+        Repeater {
+            model: bar.editor.usesWidth ? bar.editor.widths : []
+            WidthPreset {
+                required property int index
+                dotSize: 4 + index * 4
+                dotColor: bar.editor.usesColor ? bar.editor.color : "#e6e6e6"
+                active: bar.editor.widthIndex === index
+                onClicked: bar.editor.selectWidth(index)
+            }
+        }
+        ToolbarDivider {}
+        BarButton {
+            iconPath: bar.icons.undo
+            tip: qsTr("Undo (Ctrl+Z)")
+            enabled: backend.store.canUndo
+            onClicked: backend.store.undo()
+        }
+        BarButton {
+            iconPath: bar.icons.redo
+            tip: qsTr("Redo (Ctrl+Shift+Z)")
+            enabled: backend.store.canRedo
+            onClicked: backend.store.redo()
+        }
+        BarButton { iconPath: bar.icons.addPage; tip: qsTr("Add page after this one"); onClicked: bar.editor.addPage() }
+        BarButton {
+            iconPath: bar.icons.exportPdf
+            tip: qsTr("Export PDF (Ctrl+E)")
+            enabled: !backend.exporting
+            onClicked: backend.exportPdf()
+        }
+        ToolbarDivider {}
+        Label {
+            Layout.leftMargin: 6
+            Layout.rightMargin: 6
+            color: "#b0b0b8"
+            font.pixelSize: 13
+            font.features: { "tnum": 1 }
+            text: qsTr("%1 / %2").arg(bar.editor.currentPage + 1).arg(backend.store.pageCount)
+        }
+    }
+}

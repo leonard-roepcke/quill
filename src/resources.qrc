@@ -1,0 +1,16 @@
+<RCC>
+    <qresource prefix="/">
+        <file alias="Main.qml">Main.qml</file>
+        <file alias="StartScreen.qml">StartScreen.qml</file>
+        <file alias="EditorView.qml">EditorView.qml</file>
+        <file alias="FloatingToolbar.qml">FloatingToolbar.qml</file>
+        <file alias="ShortcutOverlay.qml">ShortcutOverlay.qml</file>
+        <file alias="BarButton.qml">BarButton.qml</file>
+        <file alias="ColorSwatch.qml">ColorSwatch.qml</file>
+        <file alias="WidthPreset.qml">WidthPreset.qml</file>
+        <file alias="ToolbarDivider.qml">ToolbarDivider.qml</file>
+        <file alias="IconGlyph.qml">IconGlyph.qml</file>
+        <file alias="i18n/de.json">i18n/de.json</file>
+        <file alias="skill/SKILL.md">skill.md</file>
+    </qresource>
+</RCC>
