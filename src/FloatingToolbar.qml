@@ -66,7 +66,7 @@ Rectangle {
             WidthPreset {
                 required property int index
                 dotSize: 4 + index * 4
-                dotColor: bar.editor.usesColor ? bar.editor.color : "#e6e6e6"
+                dotColor: "#e6e6e6"
                 active: bar.editor.widthIndex === index
                 onClicked: bar.editor.selectWidth(index)
             }

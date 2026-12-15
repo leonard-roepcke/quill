@@ -32,6 +32,13 @@ Item {
             highlighted: true
             Material.roundedScale: theme.radius
             onClicked: backend.openPicker()
+            contentItem: Label {
+                text: parent.text
+                font: parent.font
+                color: theme.accentForeground
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+            }
         }
 
         Label {
@@ -50,7 +57,6 @@ Item {
                     required property int index
                     Layout.fillWidth: true
                     text: modelData
-                    flat: true
                     Material.roundedScale: theme.radius
                     onClicked: backend.newNotebook(index)
                 }
