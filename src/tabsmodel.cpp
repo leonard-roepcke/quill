@@ -192,6 +192,24 @@ void TabsModel::restore_inplace()
         activate(indexOfPath(saved.paths[saved.current]));
 }
 
+void TabsModel::set_sync_folder_inplace(SyncFolder* sync_folder)
+{
+    if (m_sync)
+        m_sync->disconnect(this);
+    m_sync = sync_folder;
+    for (const Tab& tab : m_tabs)
+        attach_sync_inplace(tab.backend.get());
+    if (m_sync)
+        connect(m_sync, &SyncFolder::failed, this, [this](const QString& message) { current()->report(message); });
+}
+
+void TabsModel::attach_sync_inplace(Backend* backend)
+{
+    backend->set_sync_folder_inplace(m_sync);
+    if (m_sync)
+        connect(backend->store(), &DocumentStore::saved, m_sync, &SyncFolder::noteSaved, Qt::UniqueConnection);
+}
+
 void TabsModel::flushAll()
 {
     for (const Tab& tab : m_tabs)
@@ -229,6 +247,7 @@ void TabsModel::append_tab_inplace()
     Backend* backend = tab.backend.get();
     QQmlEngine::setObjectOwnership(backend, QQmlEngine::CppOwnership);
     connect(backend, &Backend::documentChanged, this, [this, backend] { document_changed_inplace(backend); });
+    attach_sync_inplace(backend);
     m_tabs.push_back(std::move(tab));
     endInsertRows();
     emit countChanged();

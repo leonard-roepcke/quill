@@ -16,7 +16,7 @@ struct ImageRectChange {
 };
 
 struct Command {
-    enum class Kind { AddStrokes, RemoveStrokes, MoveStrokes, ReplaceStrokes, InsertPage, ResizeImages };
+    enum class Kind { AddStrokes, RemoveStrokes, MoveStrokes, ReplaceStrokes, InsertPage, DeletePage, ResizeImages };
     Kind kind = Kind::AddStrokes;
     int page = 0;
     std::vector<std::pair<std::size_t, Stroke>> strokes;
@@ -30,6 +30,8 @@ struct Command {
 
 Document apply_command(Document document, const Command& command);
 Document revert_command(Document document, const Command& command);
+Page inserted_page_after(const Document& document, int after_page, PageTemplate page_template);
+bool page_deletable(const Document& document, int page);
 
 class DocumentStore : public QObject {
     Q_OBJECT
@@ -56,6 +58,8 @@ public:
     void resize_image_inplace(int page, std::uint64_t id, QRectF rect_pt);
     void set_autosave_delay_inplace(int milliseconds);
     Q_INVOKABLE void insertBlankPage(int after_page, int page_template);
+    Q_INVOKABLE bool canDeletePage(int page) const;
+    Q_INVOKABLE void deletePage(int page);
     Q_INVOKABLE void undo();
     Q_INVOKABLE void redo();
     Q_INVOKABLE bool flush();

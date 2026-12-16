@@ -43,6 +43,7 @@ std::vector<PageImage> forward_images(std::vector<PageImage> images, const Comma
     case Kind::ResizeImages:
         return with_rects(std::move(images), command.image_rects, true);
     case Kind::InsertPage:
+    case Kind::DeletePage:
         break;
     }
     return images;
@@ -62,6 +63,7 @@ std::vector<PageImage> backward_images(std::vector<PageImage> images, const Comm
     case Kind::ResizeImages:
         return with_rects(std::move(images), command.image_rects, false);
     case Kind::InsertPage:
+    case Kind::DeletePage:
         break;
     }
     return images;

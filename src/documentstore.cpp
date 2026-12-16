@@ -126,6 +126,7 @@ std::vector<Stroke> forward_strokes(std::vector<Stroke> strokes, const Command& 
         return replaced_strokes(std::move(strokes), new_strokes_of(command.strokes));
     case Kind::InsertPage:
     case Kind::ResizeImages:
+    case Kind::DeletePage:
         break;
     }
     return strokes;
@@ -145,6 +146,7 @@ std::vector<Stroke> backward_strokes(std::vector<Stroke> strokes, const Command&
         return replaced_strokes(std::move(strokes), command.previous);
     case Kind::InsertPage:
     case Kind::ResizeImages:
+    case Kind::DeletePage:
         break;
     }
     return strokes;
@@ -164,20 +166,51 @@ Document erase_page(Document document, int index)
     return document;
 }
 
+bool is_page_command(const Command& command)
+{
+    return command.kind == Command::Kind::InsertPage || command.kind == Command::Kind::DeletePage;
+}
+
+Document apply_page_command(Document document, const Command& command, bool forward)
+{
+    const bool inserting = (command.kind == Command::Kind::InsertPage) == forward;
+    if (inserting)
+        return insert_page(std::move(document), command.page, command.inserted_page);
+    return erase_page(std::move(document), command.page);
+}
+
+}
+
+Page inserted_page_after(const Document& document, int after_page, PageTemplate page_template)
+{
+    Page page = blank_page(page_template);
+    if (document.pages.empty())
+        return page;
+    const int reference = std::clamp(after_page, 0, static_cast<int>(document.pages.size()) - 1);
+    page.width_pt = document.pages[static_cast<std::size_t>(reference)].width_pt;
+    page.height_pt = document.pages[static_cast<std::size_t>(reference)].height_pt;
+    return page;
+}
+
+bool page_deletable(const Document& document, int page)
+{
+    if (!has_page(document, page) || document.pages.size() < 2)
+        return false;
+    return document.pages[static_cast<std::size_t>(page)].pdf_index < 0;
 }
 
 Document apply_command(Document document, const Command& command)
 {
-    if (command.kind == Command::Kind::InsertPage)
-        return insert_page(std::move(document), command.page, command.inserted_page);
+    if (is_page_command(command))
+        return apply_page_command(std::move(document), command, true);
     return transform_page_strokes(images_applied(std::move(document), command), command.page,
         [&command](std::vector<Stroke> strokes) { return forward_strokes(std::move(strokes), command); });
 }
 
 Document revert_command(Document document, const Command& command)
 {
-    if (command.kind == Command::Kind::InsertPage)
-        return erase_page(std::move(document), command.page);
+    if (is_page_command(command))
+        return apply_page_command(std::move(document), command, false);
     return transform_page_strokes(images_reverted(std::move(document), command), command.page,
         [&command](std::vector<Stroke> strokes) { return backward_strokes(std::move(strokes), command); });
 }
@@ -248,7 +281,7 @@ void DocumentStore::reset_inplace(Document document)
 
 void DocumentStore::announce(const Command& command)
 {
-    if (command.kind == Command::Kind::InsertPage) {
+    if (is_page_command(command)) {
         emit pagesChanged();
         emit pageCountChanged();
     } else {
@@ -423,7 +456,23 @@ void DocumentStore::insertBlankPage(int after_page, int page_template)
     Command command;
     command.kind = Command::Kind::InsertPage;
     command.page = std::clamp(after_page + 1, 0, page_count());
-    command.inserted_page = blank_page(static_cast<PageTemplate>(clamped_template));
+    command.inserted_page = inserted_page_after(m_document, after_page, static_cast<PageTemplate>(clamped_template));
+    record_inplace(std::move(command));
+}
+
+bool DocumentStore::canDeletePage(int page) const
+{
+    return page_deletable(m_document, page);
+}
+
+void DocumentStore::deletePage(int page)
+{
+    if (!canDeletePage(page))
+        return;
+    Command command;
+    command.kind = Command::Kind::DeletePage;
+    command.page = page;
+    command.inserted_page = m_document.pages[static_cast<std::size_t>(page)];
     record_inplace(std::move(command));
 }
 

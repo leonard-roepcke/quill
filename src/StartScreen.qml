@@ -114,8 +114,14 @@ Rectangle {
                 }
             }
 
-            Text {
+            FolderBar {
                 Layout.topMargin: Mn.s6
+                Layout.fillWidth: true
+                onSettingsRequested: syncSettings.open()
+            }
+
+            Text {
+                Layout.topMargin: Mn.s4
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignHCenter
                 text: qsTr("Press ? for shortcuts")
@@ -124,6 +130,11 @@ Rectangle {
                 font.pixelSize: Mn.fsXs
             }
         }
+    }
+
+    SyncSettings {
+        id: syncSettings
+        anchorItem: start
     }
 
     component SectionLabel: Text {

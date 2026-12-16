@@ -11,8 +11,10 @@
 #include "appfonts.h"
 #include "backend.h"
 #include "cli.h"
+#include "colormemory.h"
 #include "inkcanvas.h"
 #include "portalfilepicker.h"
+#include "syncfolder.h"
 #include "tabsmodel.h"
 #include "translator.h"
 
@@ -76,7 +78,11 @@ int run_gui(int argc, char* argv[], const QString& file)
     Translator translator;
     app.installTranslator(&translator);
     PortalFilePicker picker;
+    SyncFolder sync_folder;
+    ColorMemory color_memory;
     TabsModel tabs(&picker);
+    tabs.set_sync_folder_inplace(&sync_folder);
+    QObject::connect(&color_memory, &ColorMemory::saveFailed, &tabs, [&tabs](const QString& message) { tabs.current()->report(message); });
     tabs.restore_inplace();
     if (!file.isEmpty())
         tabs.open(file);
@@ -92,6 +98,8 @@ int run_gui(int argc, char* argv[], const QString& file)
     engine.rootContext()->setContextProperty("backend", tabs.current());
     QObject::connect(&tabs, &TabsModel::currentChanged, &engine,
         [&engine, &tabs] { engine.rootContext()->setContextProperty("backend", tabs.current()); });
+    engine.rootContext()->setContextProperty("syncFolder", &sync_folder);
+    engine.rootContext()->setContextProperty("colorMemory", &color_memory);
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;

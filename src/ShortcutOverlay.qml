@@ -23,6 +23,7 @@ Rectangle {
         ["Ctrl+N / Ctrl+T", qsTr("New tab")],
         ["Ctrl+W", qsTr("Close tab")],
         ["Ctrl+Tab / Ctrl+1 – 9", qsTr("Switch tab")],
+        ["Ctrl+Shift+N", qsTr("Insert page after this one")],
         ["Ctrl+E", qsTr("Export PDF")],
         ["?", qsTr("Show or hide shortcuts")],
         ["Q / Ctrl+Q", qsTr("Quit")]

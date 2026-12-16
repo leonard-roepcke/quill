@@ -5,7 +5,8 @@ AbstractButton {
     id: control
     property color swatch: "black"
     property bool active: false
-    implicitWidth: 28
+    property int size: 28
+    implicitWidth: size
     implicitHeight: Mn.controlHSm
     focusPolicy: Qt.NoFocus
     hoverEnabled: true
@@ -13,8 +14,8 @@ AbstractButton {
     contentItem: Item {
         Rectangle {
             anchors.centerIn: parent
-            width: 28
-            height: 28
+            width: control.size
+            height: control.size
             radius: width / 2
             color: "transparent"
             border.width: Mn.focusWidth
@@ -23,8 +24,8 @@ AbstractButton {
         }
         Rectangle {
             anchors.centerIn: parent
-            width: 20
-            height: 20
+            width: control.size - 8
+            height: control.size - 8
             radius: width / 2
             color: control.swatch
             border.width: Mn.border

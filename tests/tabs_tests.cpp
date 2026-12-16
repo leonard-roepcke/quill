@@ -4,10 +4,13 @@
 #include "strokegeometry.h"
 #include "inkcanvas.h"
 #include "storage.h"
+#include "colormemory.h"
+#include "syncfolder.h"
 #include "tabsmodel.h"
 #include <QFile>
 #include <QQmlApplicationEngine>
 #include <QQmlComponent>
+#include <QQmlError>
 #include <QQmlContext>
 #include <QQuickWindow>
 #include <QSGImageNode>
@@ -297,8 +300,16 @@ void TabsTests::three_tabs_show_one_canvas()
     QVERIFY(tabs.open(write_pdf(dir, "c.pdf", 450)));
     qmlRegisterType<InkCanvas>("Quill", 1, 0, "InkCanvas");
     QQmlApplicationEngine engine;
+    SyncFolder sync_folder(dir.filePath("settings.json"));
+    sync_folder.set_sync_on_exit_inplace(false);
+    ColorMemory color_memory(dir.filePath("colors.json"));
+    QList<QQmlError> warnings;
+    QObject::connect(&engine, &QQmlEngine::warnings, &engine,
+        [&warnings](const QList<QQmlError>& errors) { warnings.append(errors); });
     engine.rootContext()->setContextProperty("tabs", &tabs);
     engine.rootContext()->setContextProperty("backend", tabs.current());
+    engine.rootContext()->setContextProperty("syncFolder", &sync_folder);
+    engine.rootContext()->setContextProperty("colorMemory", &color_memory);
     QObject::connect(&tabs, &TabsModel::currentChanged, &engine,
         [&engine, &tabs] { engine.rootContext()->setContextProperty("backend", tabs.current()); });
     QQmlComponent component(&engine, QUrl("qrc:/Main.qml"));
@@ -340,6 +351,10 @@ void TabsTests::three_tabs_show_one_canvas()
     QCOMPARE(tabs.count(), 3);
     tabs.activate(0);
     QTRY_VERIFY_WITH_TIMEOUT(shows_only(*gpu, switched, canvases), 5000);
+
+    for (const QQmlError& warning : warnings)
+        qWarning("%s", qPrintable(warning.toString()));
+    QVERIFY(warnings.isEmpty());
 
     const QString grab_dir = qEnvironmentVariable("QUILL_GRAB_DIR");
     if (grab_dir.isEmpty())

@@ -75,15 +75,9 @@ Rectangle {
             }
         }
         ToolbarDivider { visible: bar.editor.usesColor }
-        Repeater {
-            model: bar.editor.usesColor ? bar.editor.swatches : []
-            ColorSwatch {
-                required property var modelData
-                required property int index
-                swatch: modelData
-                active: bar.editor.colorIndex === index
-                onClicked: bar.editor.selectColor(index)
-            }
+        ColorButton {
+            visible: bar.editor.usesColor
+            editor: bar.editor
         }
         ToolbarDivider { visible: bar.editor.usesWidth }
         MnSegmented {
@@ -111,13 +105,14 @@ Rectangle {
             enabled: backend.store.canRedo
             onClicked: backend.store.redo()
         }
-        BarButton { iconPath: bar.icons.addPage; tip: qsTr("Add page after this one"); onClicked: bar.editor.addPage() }
+        PageMenuButton { editor: bar.editor; iconPath: bar.icons.addPage }
         BarButton {
             iconPath: bar.icons.exportPdf
             tip: qsTr("Export PDF (Ctrl+E)")
             enabled: !backend.exporting
             onClicked: backend.exportPdf()
         }
+        OverflowButton {}
         ToolbarDivider {}
         Text {
             Layout.leftMargin: Mn.s1

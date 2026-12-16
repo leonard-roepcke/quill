@@ -2,6 +2,7 @@
 
 #include "backend.h"
 #include "filepicker.h"
+#include "syncfolder.h"
 #include <QAbstractListModel>
 #include <QPointer>
 #include <QTimer>
@@ -62,6 +63,7 @@ public:
     Backend* current() const;
     Session session() const;
     void restore_inplace();
+    void set_sync_folder_inplace(SyncFolder* sync_folder);
 
     Q_INVOKABLE int newTab();
     Q_INVOKABLE void closeTab(int index);
@@ -84,6 +86,7 @@ private:
     int index_of(const Backend* backend) const;
     int index_of_key(const QString& key, const Backend* except) const;
     void append_tab_inplace();
+    void attach_sync_inplace(Backend* backend);
     void remove_tab_inplace(int index);
     void document_changed_inplace(Backend* backend);
     void picker_requested_inplace();
@@ -91,6 +94,7 @@ private:
     void schedule_save_inplace();
 
     QPointer<FilePicker> m_picker;
+    QPointer<SyncFolder> m_sync;
     BackendPaths m_paths;
     QString m_session_path;
     std::vector<Tab> m_tabs;

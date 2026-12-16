@@ -111,13 +111,39 @@ void Backend::forgetRecent(const QString& path)
     emit recentFilesChanged();
 }
 
+void Backend::set_sync_folder_inplace(SyncFolder* sync_folder)
+{
+    m_sync = sync_folder;
+}
+
+QString Backend::notebook_directory() const
+{
+    return m_sync ? m_sync->folder() : m_paths.notebook_directory;
+}
+
+std::optional<QString> Backend::imported_path(const QString& path)
+{
+    if (!m_sync)
+        return path;
+    const ImportResult result = m_sync->import_pdf(path);
+    if (!result.error.isEmpty()) {
+        report(result.error);
+        return std::nullopt;
+    }
+    return result.path;
+}
+
 bool Backend::open(const QString& path_or_url)
 {
-    const QString path = local_path_from(path_or_url);
-    if (!QFileInfo::exists(path)) {
-        report(tr("%1 does not exist").arg(path));
+    const QString requested = local_path_from(path_or_url);
+    if (!QFileInfo::exists(requested)) {
+        report(tr("%1 does not exist").arg(requested));
         return false;
     }
+    const auto imported = imported_path(requested);
+    if (!imported)
+        return false;
+    const QString path = *imported;
     auto document = load_document(path);
     if (!document) {
         report(tr("Cannot open %1").arg(QFileInfo(path).fileName()));
@@ -135,7 +161,7 @@ bool Backend::newNotebook(int page_template)
 {
     const auto clamped = std::clamp(page_template, 0, static_cast<int>(PageTemplate::Grid));
     const QString stem = tr("Notebook %1").arg(QDateTime::currentDateTime().toString("yyyy-MM-dd HHmm"));
-    const QString path = unique_notebook_path(m_paths.notebook_directory, stem);
+    const QString path = unique_notebook_path(notebook_directory(), stem);
     const Document document = new_notebook(path, static_cast<PageTemplate>(clamped));
     if (const auto error = save_document(document)) {
         report(*error);
