@@ -78,11 +78,29 @@ QImage grab_gpu_window(GpuWindow& gpu)
     return upright.convertToFormat(QImage::Format_ARGB32);
 }
 
+namespace {
+
+void rehome_popups_inplace(QQuickItem* item)
+{
+    for (QObject* child : item->children()) {
+        if (!child->inherits("QQuickPopup"))
+            continue;
+        const QVariant parent = child->property("parent");
+        child->setProperty("parent", QVariant::fromValue<QQuickItem*>(nullptr));
+        child->setProperty("parent", parent);
+    }
+    for (QQuickItem* child : item->childItems())
+        rehome_popups_inplace(child);
+}
+
+}
+
 void host_window_content_inplace(QQuickWindow* source, QQuickWindow* host)
 {
     host->setColor(source->color());
     const QList<QQuickItem*> children = source->contentItem()->childItems();
     for (QQuickItem* child : children)
         child->setParentItem(host->contentItem());
+    rehome_popups_inplace(host->contentItem());
     QWindowSystemInterface::handleFocusWindowChanged<QWindowSystemInterface::SynchronousDelivery>(host);
 }

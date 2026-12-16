@@ -3,10 +3,12 @@
 #include "gpuwindow.h"
 #include "strokegeometry.h"
 #include "inkcanvas.h"
+#include "shaperecognition.h"
 #include "storage.h"
 #include "colormemory.h"
 #include "syncfolder.h"
 #include "tabsmodel.h"
+#include <QBuffer>
 #include <QFile>
 #include <QQmlApplicationEngine>
 #include <QQmlComponent>
@@ -122,6 +124,130 @@ bool shows_only(GpuWindow& gpu, InkCanvas* shown, const std::vector<InkCanvas*>&
         if ((canvas == shown) != (image_nodes(canvas) > 0))
             return false;
     return true;
+}
+
+bool is_red(QRgb pixel)
+{
+    return qRed(pixel) > 180 && qGreen(pixel) < 90 && qBlue(pixel) < 90;
+}
+
+QByteArray sample_png()
+{
+    QImage image(160, 90, QImage::Format_ARGB32);
+    image.fill(QColor(220, 40, 40));
+    for (int y = 30; y < 60; ++y)
+        for (int x = 60; x < 100; ++x)
+            image.setPixelColor(x, y, QColor(255, 255, 255));
+    QByteArray png;
+    QBuffer buffer(&png);
+    buffer.open(QIODevice::WriteOnly);
+    image.save(&buffer, "PNG");
+    return png;
+}
+
+Stroke shape_stroke(std::uint64_t id, ShapeGeometry shape)
+{
+    Stroke stroke;
+    stroke.id = id;
+    stroke.width = 2.0f;
+    stroke.argb = 0xff1f5fd6;
+    stroke.points = shape_points(shape, 0.6f);
+    stroke.shape = std::move(shape);
+    return stroke;
+}
+
+QString write_sample_notebook(const QTemporaryDir& dir, const QString& name)
+{
+    Document document = new_notebook(dir.filePath(name), PageTemplate::Lined);
+    Page& page = document.pages[0];
+    page.strokes.push_back(shape_stroke(1, { ShapeKind::Rectangle, { { 60, 110 }, { 300, 110 }, { 300, 260 }, { 60, 260 } } }));
+    page.strokes.push_back(shape_stroke(2, { ShapeKind::Ellipse, { { 450, 190 }, { 520, 190 }, { 450, 145 } } }));
+    Stroke ink = test_stroke();
+    ink.id = 3;
+    ink.points = { { 70, 300, 0.5f }, { 140, 290, 0.7f }, { 220, 305, 0.6f }, { 300, 295, 0.5f } };
+    page.strokes.push_back(ink);
+    page.images.push_back(PageImage { 4, QRectF(360, 270, 200, 112), sample_png() });
+    document.next_stroke_id = 5;
+    if (save_document(document))
+        return {};
+    const QString grab_dir = qEnvironmentVariable("QUILL_GRAB_DIR");
+    if (!grab_dir.isEmpty())
+        QFile::copy(document.sidecar_path, grab_dir + "/" + name);
+    return document.sidecar_path;
+}
+
+struct HostedApp {
+    SyncFolder sync_folder;
+    ColorMemory color_memory;
+    QQmlApplicationEngine engine;
+    QList<QQmlError> warnings;
+    std::unique_ptr<QObject> root;
+    std::unique_ptr<GpuWindow> gpu;
+    QString error;
+
+    explicit HostedApp(const QTemporaryDir& dir)
+        : sync_folder(dir.filePath("settings.json"))
+        , color_memory(dir.filePath("colors.json"))
+    {
+    }
+};
+
+std::unique_ptr<HostedApp> hosted_app(TabsModel& tabs, const QTemporaryDir& dir)
+{
+    qmlRegisterType<InkCanvas>("Quill", 1, 0, "InkCanvas");
+    auto app = std::make_unique<HostedApp>(dir);
+    app->sync_folder.set_sync_on_exit_inplace(false);
+    HostedApp* raw = app.get();
+    QObject::connect(&app->engine, &QQmlEngine::warnings, &app->engine,
+        [raw](const QList<QQmlError>& errors) { raw->warnings.append(errors); });
+    QQmlContext* context = app->engine.rootContext();
+    context->setContextProperty("tabs", &tabs);
+    context->setContextProperty("backend", tabs.current());
+    context->setContextProperty("syncFolder", &app->sync_folder);
+    context->setContextProperty("colorMemory", &app->color_memory);
+    QObject::connect(&tabs, &TabsModel::currentChanged, &app->engine,
+        [context, &tabs] { context->setContextProperty("backend", tabs.current()); });
+    QQmlComponent component(&app->engine, QUrl("qrc:/Main.qml"));
+    app->root.reset(component.createWithInitialProperties({ { "visible", false } }));
+    auto* app_window = qobject_cast<QQuickWindow*>(app->root.get());
+    if (!app_window) {
+        app->error = component.errorString();
+        return app;
+    }
+    app->gpu = make_gpu_window(app_window->size());
+    if (!app->gpu)
+        return app;
+    host_window_content_inplace(app_window, &app->gpu->window);
+    grab_gpu_window(*app->gpu);
+    return app;
+}
+
+bool no_warnings(const HostedApp& app)
+{
+    for (const QQmlError& warning : app.warnings)
+        qWarning("%s", qPrintable(warning.toString()));
+    return app.warnings.isEmpty();
+}
+
+void save_grab(GpuWindow& gpu, const QString& name)
+{
+    const QString grab_dir = qEnvironmentVariable("QUILL_GRAB_DIR");
+    if (!grab_dir.isEmpty())
+        grab_gpu_window(gpu).save(grab_dir + "/" + name);
+}
+
+QObject* color_menu(QQuickItem* item)
+{
+    if (!item->isVisible())
+        return nullptr;
+    if (QString(item->metaObject()->className()).startsWith("ColorButton"))
+        for (QObject* child : item->children())
+            if (child->inherits("QQuickPopup") && !child->inherits("QQuickToolTip"))
+                return child;
+    for (QQuickItem* child : item->childItems())
+        if (QObject* found = color_menu(child))
+            return found;
+    return nullptr;
 }
 
 }
@@ -298,43 +424,24 @@ void TabsTests::three_tabs_show_one_canvas()
     QVERIFY(tabs.open(write_pdf(dir, "a.pdf", 50)));
     QVERIFY(tabs.open(write_pdf(dir, "b.pdf", 250)));
     QVERIFY(tabs.open(write_pdf(dir, "c.pdf", 450)));
-    qmlRegisterType<InkCanvas>("Quill", 1, 0, "InkCanvas");
-    QQmlApplicationEngine engine;
-    SyncFolder sync_folder(dir.filePath("settings.json"));
-    sync_folder.set_sync_on_exit_inplace(false);
-    ColorMemory color_memory(dir.filePath("colors.json"));
-    QList<QQmlError> warnings;
-    QObject::connect(&engine, &QQmlEngine::warnings, &engine,
-        [&warnings](const QList<QQmlError>& errors) { warnings.append(errors); });
-    engine.rootContext()->setContextProperty("tabs", &tabs);
-    engine.rootContext()->setContextProperty("backend", tabs.current());
-    engine.rootContext()->setContextProperty("syncFolder", &sync_folder);
-    engine.rootContext()->setContextProperty("colorMemory", &color_memory);
-    QObject::connect(&tabs, &TabsModel::currentChanged, &engine,
-        [&engine, &tabs] { engine.rootContext()->setContextProperty("backend", tabs.current()); });
-    QQmlComponent component(&engine, QUrl("qrc:/Main.qml"));
-    std::unique_ptr<QObject> root(component.createWithInitialProperties({ { "visible", false } }));
-    auto* app_window = qobject_cast<QQuickWindow*>(root.get());
-    QVERIFY2(app_window, qPrintable(component.errorString()));
-    auto gpu = make_gpu_window(app_window->size());
-    QVERIFY(gpu);
-    host_window_content_inplace(app_window, &gpu->window);
-    QQuickWindow* window = &gpu->window;
-    grab_gpu_window(*gpu);
+    auto app = hosted_app(tabs, dir);
+    QVERIFY2(app->gpu, qPrintable(app->error));
+    GpuWindow& gpu = *app->gpu;
+    QQuickWindow* window = &gpu.window;
 
     const std::vector<InkCanvas*> canvases = canvases_below(window->contentItem());
     QCOMPARE(int(canvases.size()), 3);
     QCOMPARE(visible_count(canvases), 1);
     InkCanvas* shown = canvas_for(canvases, tabs.current()->store());
     QVERIFY(shown && shown->isVisible());
-    QTRY_VERIFY_WITH_TIMEOUT(shows_only(*gpu, shown, canvases), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(shows_only(gpu, shown, canvases), 5000);
 
     tabs.activate(0);
     QCOMPARE(visible_count(canvases), 1);
     InkCanvas* switched = canvas_for(canvases, tabs.current()->store());
     QVERIFY(switched && switched != shown && switched->isVisible());
-    QTRY_VERIFY_WITH_TIMEOUT(shows_only(*gpu, switched, canvases), 5000);
-    const QImage image = grab_gpu_window(*gpu);
+    QTRY_VERIFY_WITH_TIMEOUT(shows_only(gpu, switched, canvases), 5000);
+    const QImage image = grab_gpu_window(gpu);
     QVERIFY(qGray(image.pixel(scene_point(switched, QPointF(100, 400)))) < 60);
     QVERIFY(qGray(image.pixel(scene_point(switched, QPointF(500, 400)))) > 200);
     QCOMPARE(image.pixel(QPoint(400, 2)), image.pixel(QPoint(image.width() - 4, 2)));
@@ -350,16 +457,46 @@ void TabsTests::three_tabs_show_one_canvas()
     QTest::keyClick(window, Qt::Key_W, Qt::ControlModifier);
     QCOMPARE(tabs.count(), 3);
     tabs.activate(0);
-    QTRY_VERIFY_WITH_TIMEOUT(shows_only(*gpu, switched, canvases), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(shows_only(gpu, switched, canvases), 5000);
+    QVERIFY(no_warnings(*app));
+    save_grab(gpu, "tabs.png");
+}
 
-    for (const QQmlError& warning : warnings)
-        qWarning("%s", qPrintable(warning.toString()));
-    QVERIFY(warnings.isEmpty());
+void TabsTests::editor_shows_shape_selection_image_and_color_menu()
+{
+    QTemporaryDir dir;
+    const QString notebook = write_sample_notebook(dir, "Lecture notes.quill");
+    TabsModel tabs(nullptr, test_paths(dir), {});
+    QVERIFY(tabs.open(write_pdf(dir, "Slides.pdf", 250)));
+    QVERIFY(tabs.open(notebook));
+    QVERIFY(tabs.open(write_pdf(dir, "Paper.pdf", 50)));
+    tabs.activate(1);
+    auto app = hosted_app(tabs, dir);
+    QVERIFY2(app->gpu, qPrintable(app->error));
+    GpuWindow& gpu = *app->gpu;
+    QQuickWindow* window = &gpu.window;
+    InkCanvas* canvas = canvas_for(canvases_below(window->contentItem()), tabs.current()->store());
+    QVERIFY(canvas && canvas->isVisible());
+    QTest::qWait(300);
 
-    const QString grab_dir = qEnvironmentVariable("QUILL_GRAB_DIR");
-    if (grab_dir.isEmpty())
-        return;
-    QTest::qWait(400);
-    grab_gpu_window(*gpu).save(grab_dir + "/tabs.png");
+    QTest::keyClick(window, Qt::Key_L);
+    QCOMPARE(canvas->tool(), int(Tool::Lasso));
+    const QPoint edge = scene_point(canvas, QPointF(300, 200));
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, edge);
+    QVERIFY(canvas->has_selection());
+    const QImage selected = grab_gpu_window(gpu);
+    QVERIFY(is_red(selected.pixel(scene_point(canvas, QPointF(380, 285)))));
+    save_grab(gpu, "editor-shape-selected.png");
 
+    QTest::keyClick(window, Qt::Key_Escape);
+    QVERIFY(!canvas->has_selection());
+    QTest::keyClick(window, Qt::Key_P);
+    QCOMPARE(canvas->tool(), int(Tool::Pen));
+    QObject* menu = color_menu(window->contentItem());
+    QVERIFY(menu);
+    QVERIFY(QMetaObject::invokeMethod(menu, "open"));
+    QTRY_VERIFY(menu->property("opened").toBool());
+    grab_gpu_window(gpu);
+    QVERIFY(no_warnings(*app));
+    save_grab(gpu, "editor-color-menu.png");
 }
