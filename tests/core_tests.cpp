@@ -18,6 +18,8 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <cmath>
+#include <ctime>
+#include <limits>
 #include <numbers>
 #include <random>
 
@@ -885,4 +887,364 @@ void CoreTests::rect_selects_strokes_mostly_inside()
     QCOMPARE(strokes_in_rect(strokes, rect, 1.0), (std::vector<std::uint64_t> { 1, 5 }));
     QCOMPARE(strokes_in_rect(strokes, QRectF(100, 100, -100, -100)), (std::vector<std::uint64_t> { 1, 4, 5 }));
     QVERIFY(strokes_in_rect(strokes, QRectF(0, 0, 0, 100)).empty());
+}
+
+namespace {
+
+std::vector<QPointF> wobbly_loop(QPointF center, double radius_x, double radius_y, double gap_pt)
+{
+    const int count = 400;
+    const double circumference = std::numbers::pi * (radius_x + radius_y);
+    const double sweep = 2 * std::numbers::pi * (1 - gap_pt / circumference);
+    std::vector<QPointF> path;
+    for (int i = 0; i <= count; ++i) {
+        const double angle = sweep * i / count;
+        const double wobble = 1 + 0.1 * std::sin(3 * angle) + 0.05 * std::sin(7 * angle);
+        path.push_back(center + QPointF(radius_x * std::cos(angle), radius_y * std::sin(angle)) * wobble);
+    }
+    return path;
+}
+
+QPolygonF polygon_of(const Points& points)
+{
+    QPolygonF polygon;
+    for (const InkPoint& point : points)
+        polygon.append(QPointF(point.x, point.y));
+    return polygon;
+}
+
+Stroke shape_stroke(const ShapeGeometry& geometry, std::uint64_t id)
+{
+    Stroke stroke = stroke_of(shape_points(geometry, 0.5f), id);
+    stroke.shape = geometry;
+    return stroke;
+}
+
+bool near_point(QPointF point, QPointF expected, double tolerance)
+{
+    return std::hypot(point.x() - expected.x(), point.y() - expected.y()) <= tolerance;
+}
+
+double side_ratio(const ShapeGeometry& rectangle)
+{
+    const auto& corners = rectangle.anchors;
+    const double first = std::hypot(corners[1].x() - corners[0].x(), corners[1].y() - corners[0].y());
+    const double second = std::hypot(corners[3].x() - corners[0].x(), corners[3].y() - corners[0].y());
+    return std::min(first, second) / std::max(first, second);
+}
+
+double axis_ratio(const ShapeGeometry& ellipse)
+{
+    const QPointF first = ellipse.anchors[1] - ellipse.anchors[0];
+    const QPointF second = ellipse.anchors[2] - ellipse.anchors[0];
+    const double first_length = std::hypot(first.x(), first.y());
+    const double second_length = std::hypot(second.x(), second.y());
+    return std::min(first_length, second_length) / std::max(first_length, second_length);
+}
+
+double thread_cpu_ms()
+{
+    timespec now {};
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now);
+    return double(now.tv_sec) * 1e3 + double(now.tv_nsec) / 1e6;
+}
+
+double fastest_fill_ms(const std::vector<Stroke>& strokes, const Points& scribble)
+{
+    double fastest = std::numeric_limits<double>::max();
+    for (int run = 0; run < 5; ++run) {
+        const double start = thread_cpu_ms();
+        const auto region = scribble_fill_region(strokes, scribble);
+        fastest = std::min(fastest, thread_cpu_ms() - start);
+        if (!region)
+            return std::numeric_limits<double>::max();
+    }
+    return fastest;
+}
+
+Points zigzag_points(QRectF area, int passes, unsigned seed)
+{
+    return jittered(zigzag_path(area, passes), 0.5, seed);
+}
+
+}
+
+void CoreTests::snaps_near_squares_and_circles()
+{
+    const auto square = recognize_shape(jittered(closed_polygon(rotated_rect({ 200, 200 }, 100, 84, 0), 0.05, 30), 1.0, 40));
+    QVERIFY(square && square->kind == ShapeKind::Rectangle);
+    QVERIFY(near(side_ratio(square->geometry), 1, 1e-6));
+    const auto rectangle = recognize_shape(jittered(closed_polygon(rotated_rect({ 200, 200 }, 100, 70, 0), 0.05, 30), 1.0, 41));
+    QVERIFY(rectangle && rectangle->kind == ShapeKind::Rectangle);
+    QVERIFY(side_ratio(rectangle->geometry) < 0.8);
+    const auto circle = recognize_shape(jittered(arc_path({ 150, 150 }, 50, 42, 0, 365, 160), 1.0, 42));
+    QVERIFY(circle && circle->kind == ShapeKind::Ellipse);
+    QVERIFY(near(axis_ratio(circle->geometry), 1, 1e-6));
+    const auto ellipse = recognize_shape(jittered(arc_path({ 150, 150 }, 50, 35, 0, 365, 160), 1.0, 43));
+    QVERIFY(ellipse && ellipse->kind == ShapeKind::Ellipse);
+    QVERIFY(axis_ratio(ellipse->geometry) < 0.8);
+}
+
+void CoreTests::recognized_shapes_carry_geometry()
+{
+    const auto line = recognize_shape(jittered(polyline({ { 10, 10 }, { 200, 60 } }, 80), 1.0, 44));
+    QVERIFY(line && line->geometry.kind == ShapeKind::Line && line->geometry.anchors.size() == 2);
+    QVERIFY(near_point(line->geometry.anchors[0], { 10, 10 }, 2) && near_point(line->geometry.anchors[1], { 200, 60 }, 2));
+    QCOMPARE(int(line->points.size()), 32);
+    const auto rectangle = recognize_shape(jittered(closed_polygon(rotated_rect({ 200, 150 }, 160, 70, 0), 0.0, 30), 1.0, 45));
+    QVERIFY(rectangle && rectangle->geometry.anchors.size() == 4);
+    QVERIFY(near_point(QPointF(rectangle->points[0].x, rectangle->points[0].y), rectangle->geometry.anchors[0], 1e-3));
+    const auto ellipse = recognize_shape(jittered(arc_path({ 200, 100 }, 90, 40, 0, 365, 160), 1.0, 46));
+    QVERIFY(ellipse && ellipse->geometry.anchors.size() == 3);
+    QVERIFY(near_point(ellipse->geometry.anchors[0], { 200, 100 }, 3));
+    const QPointF first = ellipse->geometry.anchors[1] - ellipse->geometry.anchors[0];
+    const QPointF second = ellipse->geometry.anchors[2] - ellipse->geometry.anchors[0];
+    QVERIFY(near(QPointF::dotProduct(first, second), 0, 1e-6));
+    QVERIFY(near(std::hypot(first.x(), first.y()), 90, 5) && near(std::hypot(second.x(), second.y()), 40, 5));
+    const auto triangle = recognize_shape(jittered(closed_polygon({ { 100, 20 }, { 180, 160 }, { 20, 150 } }, 0.05, 40), 1.0, 47));
+    QVERIFY(triangle && triangle->geometry.anchors.size() == 3);
+}
+
+void CoreTests::scribbles_and_shapes_never_mix()
+{
+    for (unsigned seed = 0; seed < 8; ++seed) {
+        const Points scribble = zigzag_points(QRectF(50, 50, 40 + 10 * seed, 30 + 5 * seed), 5 + int(seed), 50 + seed);
+        QVERIFY(is_scribble(scribble));
+        QCOMPARE(kind_of(scribble), std::nullopt);
+    }
+    const std::vector<QPointF> triangle { { 100, 20 }, { 140, 160 }, { 60, 160 } };
+    const std::vector<Points> shapes { jittered(closed_polygon(triangle, 0.05, 40), 0.8, 60),
+        jittered(joined(closed_polygon(triangle, 0.0, 40), closed_polygon(triangle, 0.05, 40)), 0.8, 61),
+        jittered(arc_path({ 150, 150 }, 50, 50, 0, 720, 200), 0.8, 62),
+        jittered(closed_polygon(rotated_rect({ 100, 100 }, 30, 120, 0), 0.05, 30), 0.8, 63) };
+    for (const Points& shape : shapes)
+        QVERIFY(!is_scribble(shape));
+}
+
+void CoreTests::flood_fills_whole_hand_drawn_shape_from_corner()
+{
+    const Stroke blob = stroke_of(jittered(wobbly_loop({ 300, 400 }, 200, 150, 1.2), 0.3, 70), 1);
+    QVERIFY(!recognize_shape(blob.points).has_value());
+    const Points scribble = zigzag_points(QRectF(420, 300, 20, 15), 6, 71);
+    const auto region = scribble_fill_region({ blob }, scribble);
+    QVERIFY(region.has_value());
+    const QRectF expected = bounds_of(blob.points);
+    const QRectF filled = bounds_of(*region);
+    QVERIFY(near(filled.left(), expected.left(), 3) && near(filled.right(), expected.right(), 3));
+    QVERIFY(near(filled.top(), expected.top(), 3) && near(filled.bottom(), expected.bottom(), 3));
+    QVERIFY(polygon_of(*region).containsPoint(QPointF(300, 400), Qt::OddEvenFill));
+    QVERIFY(polygon_of(*region).containsPoint(QPointF(150, 450), Qt::OddEvenFill));
+}
+
+void CoreTests::flood_fill_splits_rect_divided_by_line()
+{
+    const Stroke box = shape_stroke({ ShapeKind::Rectangle, { { 100, 100 }, { 300, 100 }, { 300, 300 }, { 100, 300 } } }, 1);
+    const Stroke divider = stroke_of(jittered(polyline({ { 200, 96 }, { 201, 304 } }, 60), 0.3, 72), 2);
+    const auto left = scribble_fill_region({ box, divider }, zigzag_points(QRectF(110, 250, 30, 30), 6, 73));
+    QVERIFY(left.has_value());
+    const QRectF left_bounds = bounds_of(*left);
+    QVERIFY(near(left_bounds.left(), 100, 2.5) && near(left_bounds.right(), 200, 2.5));
+    QVERIFY(near(left_bounds.top(), 100, 2.5) && near(left_bounds.bottom(), 300, 2.5));
+    const auto right = scribble_fill_region({ box, divider }, zigzag_points(QRectF(230, 120, 30, 30), 6, 74));
+    QVERIFY(right.has_value());
+    QVERIFY(near(bounds_of(*right).left(), 200, 2.5) && near(bounds_of(*right).right(), 300, 2.5));
+}
+
+void CoreTests::flood_fill_leak_falls_back_to_hull()
+{
+    const Stroke cup = stroke_of(jittered(polyline({ { 100, 100 }, { 100, 300 }, { 300, 300 }, { 300, 100 } }, 50), 0.3, 75), 1);
+    const Points scribble = zigzag_points(QRectF(180, 200, 40, 30), 6, 76);
+    const auto region = scribble_fill_region({ cup }, scribble);
+    QVERIFY(region.has_value());
+    const QRectF hull_bounds = bounds_of(*region);
+    const QRectF scribble_bounds = bounds_of(scribble);
+    QVERIFY(near(hull_bounds.left(), scribble_bounds.left(), 0.01) && near(hull_bounds.bottom(), scribble_bounds.bottom(), 0.01));
+    const Stroke gap = stroke_of(jittered(wobbly_loop({ 300, 400 }, 200, 150, 12), 0.3, 77), 2);
+    const auto leaked = scribble_fill_region({ gap }, zigzag_points(QRectF(280, 380, 40, 30), 6, 78));
+    QVERIFY(leaked.has_value());
+    QVERIFY(bounds_of(*leaked).width() < 45);
+}
+
+void CoreTests::flood_fill_of_shape_keeps_geometry()
+{
+    const ShapeGeometry circle { ShapeKind::Ellipse, { { 200, 200 }, { 260, 200 }, { 200, 260 } } };
+    const std::vector<Stroke> strokes { shape_stroke(circle, 1) };
+    const auto region = scribble_fill_region(strokes, zigzag_points(QRectF(220, 220, 20, 15), 6, 79));
+    QVERIFY(region.has_value());
+    QVERIFY(same_points(*region, shape_points(circle, 1)));
+    const auto geometry = region_shape(strokes, *region);
+    QVERIFY(geometry && geometry->kind == ShapeKind::Ellipse);
+    QVERIFY(!region_shape(strokes, zigzag_points(QRectF(220, 220, 20, 15), 6, 79)).has_value());
+}
+
+void CoreTests::flood_fill_is_fast_on_dense_page()
+{
+    std::vector<Stroke> strokes;
+    std::mt19937 generator(80);
+    std::uniform_real_distribution<double> wiggle(-4, 4);
+    for (int line = 0; line < 40; ++line)
+        for (int word = 0; word < 12; ++word) {
+            std::vector<QPointF> path;
+            for (int i = 0; i < 40; ++i)
+                path.emplace_back(30 + word * 45 + i, 30 + line * 20 + wiggle(generator));
+            strokes.push_back(stroke_of(jittered(path, 0.2, unsigned(line * 12 + word)), std::uint64_t(strokes.size() + 1)));
+        }
+    strokes.push_back(stroke_of(jittered(wobbly_loop({ 297, 421 }, 260, 380, 1.0), 0.3, 81), 999));
+    const Points scribble = zigzag_points(QRectF(280, 400, 6, 6), 6, 82);
+    const double enclosed_ms = fastest_fill_ms(strokes, scribble);
+    QVERIFY(scribble_fill_region(strokes, scribble).has_value());
+    QVERIFY(bounds_of(*scribble_fill_region(strokes, scribble)).width() > 400);
+    strokes.pop_back();
+    const double leak_ms = fastest_fill_ms(strokes, scribble);
+    qInfo("flood fill cpu time: enclosed %.1f ms, leak %.1f ms", enclosed_ms, leak_ms);
+    QVERIFY(enclosed_ms < 30);
+    QVERIFY(leak_ms < 30);
+}
+
+void CoreTests::storage_roundtrips_shape_and_loads_version_one()
+{
+    QTemporaryDir dir;
+    const QString path = dir.filePath("shape.quill");
+    Document document = sample_document(path);
+    const ShapeGeometry box { ShapeKind::Rectangle, { { 10, 10 }, { 60, 10 }, { 60, 40.5 }, { 10, 40.5 } } };
+    document.pages[0].strokes.push_back(shape_stroke(box, 9));
+    Stroke fill = shape_stroke(box, 10);
+    fill.kind = StrokeKind::Fill;
+    document.pages[0].strokes.push_back(fill);
+    document.next_stroke_id = 11;
+    QVERIFY(!save_document(document).has_value());
+    const auto loaded = load_document(path);
+    QVERIFY(loaded && same_document(*loaded, document));
+    for (std::size_t index : { std::size_t(2), std::size_t(3) }) {
+        const auto& shape = loaded->pages[0].strokes[index].shape;
+        QVERIFY(shape && shape->kind == ShapeKind::Rectangle);
+        QCOMPARE(shape->anchors, box.anchors);
+    }
+    QVERIFY(!loaded->pages[0].strokes[0].shape.has_value());
+    const QString old_path = dir.filePath("old.quill");
+    QVERIFY(write_bytes(old_path, R"({"format":"quill","version":1,"next_stroke_id":3,"pages":[{"strokes":[{"id":2,"kind":"pen","width":2,"points":""}]}]})"));
+    const auto old = load_document(old_path);
+    QVERIFY(old && old->pages[0].strokes.size() == 1 && !old->pages[0].strokes[0].shape);
+}
+
+void CoreTests::snaps_shapes_to_strokes()
+{
+    const Stroke box = shape_stroke({ ShapeKind::Rectangle, { { 100, 100 }, { 200, 100 }, { 200, 200 }, { 100, 200 } } }, 1);
+    const Stroke scrawl = stroke_of(jittered(polyline({ { 400, 400 }, { 450, 430 } }, 10), 0, 83), 2);
+    const std::vector<Stroke> strokes { box, scrawl };
+    const auto to_corner = snap_shape_to_strokes({ ShapeKind::Line, { { 203, 97 }, { 300, 40 } } }, strokes, 6);
+    QCOMPARE(to_corner.anchors[0], QPointF(200, 100));
+    QCOMPARE(to_corner.anchors[1], QPointF(300, 40));
+    const auto to_edge = snap_shape_to_strokes({ ShapeKind::Line, { { 30, 151 }, { 96, 150 } } }, strokes, 6);
+    QVERIFY(near_point(to_edge.anchors[1], { 100, 151 }, 0.01));
+    QVERIFY(near(to_edge.anchors[0].y(), to_edge.anchors[1].y(), 1e-9));
+    const auto to_raw_end = snap_shape_to_strokes({ ShapeKind::Line, { { 454, 433 }, { 600, 600 } } }, strokes, 6);
+    QVERIFY(near_point(to_raw_end.anchors[0], QPointF(strokes[1].points.back().x, strokes[1].points.back().y), 1e-4));
+    const auto vertical = snap_shape_to_strokes({ ShapeKind::Line, { { 500, 50 }, { 505, 150 } } }, strokes, 6);
+    QVERIFY(near(vertical.anchors[1].x(), 500, 1e-9) && near(vertical.anchors[1].y(), 50 + std::hypot(5, 100), 1e-9));
+    const auto slanted = snap_shape_to_strokes({ ShapeKind::Line, { { 500, 50 }, { 520, 150 } } }, strokes, 6);
+    QCOMPARE(slanted.anchors[1], QPointF(520, 150));
+    const ShapeGeometry near_box { ShapeKind::Rectangle, { { 203, 104 }, { 263, 104 }, { 263, 154 }, { 203, 154 } } };
+    const auto snapped_box = snap_shape_to_strokes(near_box, strokes, 6);
+    QCOMPARE(snapped_box.anchors[0], QPointF(200, 100));
+    QCOMPARE(snapped_box.anchors[2], QPointF(260, 150));
+    const auto snapped_ellipse = snap_shape_to_strokes({ ShapeKind::Ellipse, { { 98, 103 }, { 128, 103 }, { 98, 123 } } }, strokes, 6);
+    QCOMPARE(snapped_ellipse.anchors[0], QPointF(100, 100));
+    QCOMPARE(snapped_ellipse.anchors[1], QPointF(130, 100));
+    const auto snapped_triangle = snap_shape_to_strokes({ ShapeKind::Triangle, { { 202, 202 }, { 300, 300 }, { 250, 350 } } }, strokes, 6);
+    QCOMPARE(snapped_triangle.anchors[0], QPointF(200, 200));
+    QCOMPARE(snapped_triangle.anchors[1], QPointF(300, 300));
+    const auto far = snap_shape_to_strokes({ ShapeKind::Line, { { 30, 30 }, { 60, 70 } } }, strokes, 6);
+    QCOMPARE(far.anchors, (std::vector<QPointF> { { 30, 30 }, { 60, 70 } }));
+}
+
+void CoreTests::moves_shape_anchors()
+{
+    const ShapeGeometry line { ShapeKind::Line, { { 0, 0 }, { 10, 0 } } };
+    QCOMPARE(shape_handles(line), line.anchors);
+    QCOMPARE(move_shape_anchor(line, 1, { 20, 5 }).anchors[1], QPointF(20, 5));
+    const ShapeGeometry box { ShapeKind::Rectangle, { { 0, 0 }, { 100, 0 }, { 100, 50 }, { 0, 50 } } };
+    QCOMPARE(shape_handles(box), box.anchors);
+    QCOMPARE(move_shape_anchor(box, 2, { 120, 80 }).anchors, (std::vector<QPointF> { { 0, 0 }, { 120, 0 }, { 120, 80 }, { 0, 80 } }));
+    QCOMPARE(move_shape_anchor(box, 0, { 10, 20 }).anchors, (std::vector<QPointF> { { 10, 20 }, { 100, 20 }, { 100, 50 }, { 10, 50 } }));
+    QTransform rotation;
+    rotation.rotate(30);
+    ShapeGeometry tilted = box;
+    for (QPointF& corner : tilted.anchors)
+        corner = rotation.map(corner);
+    const auto moved = move_shape_anchor(tilted, 2, rotation.map(QPointF(150, 70)));
+    QVERIFY(near_point(moved.anchors[0], tilted.anchors[0], 1e-9));
+    QVERIFY(near_point(moved.anchors[1], rotation.map(QPointF(150, 0)), 1e-9));
+    QVERIFY(near_point(moved.anchors[3], rotation.map(QPointF(0, 70)), 1e-9));
+    const ShapeGeometry triangle { ShapeKind::Triangle, { { 0, 0 }, { 10, 0 }, { 5, 8 } } };
+    QCOMPARE(move_shape_anchor(triangle, 2, { 5, 20 }).anchors[2], QPointF(5, 20));
+    const ShapeGeometry ellipse { ShapeKind::Ellipse, { { 50, 50 }, { 80, 50 }, { 50, 70 } } };
+    QCOMPARE(shape_handles(ellipse), (std::vector<QPointF> { { 80, 50 }, { 50, 70 }, { 20, 50 }, { 50, 30 } }));
+    QCOMPARE(move_shape_anchor(ellipse, 0, { 100, 57 }).anchors, (std::vector<QPointF> { { 60, 50 }, { 100, 50 }, { 60, 70 } }));
+    QCOMPARE(move_shape_anchor(ellipse, 3, { 40, 10 }).anchors, (std::vector<QPointF> { { 50, 40 }, { 80, 40 }, { 50, 70 } }));
+    QCOMPARE(move_shape_anchor(ellipse, 4, { 0, 0 }).anchors, ellipse.anchors);
+}
+
+void CoreTests::transforms_strokes_and_shapes()
+{
+    Stroke stroke = shape_stroke({ ShapeKind::Ellipse, { { 10, 10 }, { 20, 10 }, { 10, 15 } } }, 3);
+    stroke.width = 2;
+    QTransform scale;
+    scale.translate(5, 0);
+    scale.scale(2, 8);
+    const Stroke scaled = transform_stroke(stroke, scale);
+    QCOMPARE(scaled.width, 8.0f);
+    QCOMPARE(scaled.shape->anchors, (std::vector<QPointF> { { 25, 80 }, { 45, 80 }, { 25, 120 } }));
+    QCOMPARE(scaled.points[0].x, 45.0f);
+    QCOMPARE(scaled.points[0].y, 80.0f);
+    QCOMPARE(scaled.points[0].pressure, 0.5f);
+    const Points regenerated = shape_points(*scaled.shape, 0.5f);
+    QCOMPARE(regenerated.size(), scaled.points.size());
+    for (std::size_t i = 0; i < regenerated.size(); ++i)
+        QVERIFY(near(regenerated[i].x, scaled.points[i].x, 1e-3) && near(regenerated[i].y, scaled.points[i].y, 1e-3));
+    Stroke fill = stroke;
+    fill.kind = StrokeKind::Fill;
+    QCOMPARE(transform_stroke(fill, scale).width, 2.0f);
+    Stroke raw = line_stroke({ 0, 0 }, { 10, 10 });
+    QVERIFY(!transform_stroke(raw, scale).shape.has_value());
+}
+
+void CoreTests::replace_and_transform_undo_in_one_step()
+{
+    Document document = new_notebook({}, PageTemplate::Blank);
+    document.pages[0].strokes = { shape_stroke({ ShapeKind::Line, { { 0, 0 }, { 10, 0 } } }, 1), with_id(line_stroke({ 0, 5 }, { 9, 5 }), 2) };
+    document.next_stroke_id = 3;
+    auto store = store_with(document);
+    QSignalSpy history(store.get(), &DocumentStore::historyChanged);
+    Stroke edited = store->document().pages[0].strokes[0];
+    edited.shape = move_shape_anchor(*edited.shape, 1, { 20, 0 });
+    edited.points = shape_points(*edited.shape, 0.5f);
+    Stroke unknown = edited;
+    unknown.id = 77;
+    store->replace_strokes_inplace(0, { edited, unknown });
+    QCOMPARE(history.count(), 1);
+    QCOMPARE(store->document().pages[0].strokes[0].shape->anchors[1], QPointF(20, 0));
+    QCOMPARE(stroke_ids(store->document().pages[0]), (std::vector<std::uint64_t> { 1, 2 }));
+    store->undo();
+    QCOMPARE(store->document().pages[0].strokes[0].shape->anchors[1], QPointF(10, 0));
+    store->redo();
+    QCOMPARE(store->document().pages[0].strokes[0].shape->anchors[1], QPointF(20, 0));
+    QTransform doubling;
+    doubling.scale(2, 2);
+    store->transform_strokes_inplace(0, { 1, 2 }, doubling);
+    QCOMPARE(history.count(), 4);
+    QCOMPARE(store->document().pages[0].strokes[0].shape->anchors[1], QPointF(40, 0));
+    QCOMPARE(store->document().pages[0].strokes[1].points[0].y, 10.0f);
+    store->undo();
+    QCOMPARE(store->document().pages[0].strokes[1].points[0].y, 5.0f);
+    QCOMPARE(store->document().pages[0].strokes[0].shape->anchors[1], QPointF(20, 0));
+    store->move_strokes_inplace(0, { 1 }, QPointF(3, 4));
+    QCOMPARE(store->document().pages[0].strokes[0].shape->anchors[0], QPointF(3, 4));
+    const auto copies = store->duplicate_strokes_inplace(0, { 1 }, QPointF(1, 1));
+    QCOMPARE(store->document().pages[0].strokes.back().shape->anchors[0], QPointF(4, 5));
+    QCOMPARE(int(copies.size()), 1);
+    const int steps = int(history.count());
+    store->replace_strokes_inplace(0, { unknown });
+    store->transform_strokes_inplace(0, { 1 }, QTransform());
+    QCOMPARE(int(history.count()), steps);
 }

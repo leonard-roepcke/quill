@@ -61,15 +61,85 @@ StrokeKind kind_from_name(const QString& name)
     return StrokeKind::Pen;
 }
 
+QString shape_kind_name(ShapeKind kind)
+{
+    switch (kind) {
+    case ShapeKind::Rectangle:
+        return "rectangle";
+    case ShapeKind::Ellipse:
+        return "ellipse";
+    case ShapeKind::Triangle:
+        return "triangle";
+    case ShapeKind::Line:
+        break;
+    }
+    return "line";
+}
+
+std::optional<ShapeKind> shape_kind_from_name(const QString& name)
+{
+    if (name == "line")
+        return ShapeKind::Line;
+    if (name == "rectangle")
+        return ShapeKind::Rectangle;
+    if (name == "ellipse")
+        return ShapeKind::Ellipse;
+    if (name == "triangle")
+        return ShapeKind::Triangle;
+    return std::nullopt;
+}
+
+std::size_t anchor_count(ShapeKind kind)
+{
+    switch (kind) {
+    case ShapeKind::Rectangle:
+        return 4;
+    case ShapeKind::Ellipse:
+    case ShapeKind::Triangle:
+        return 3;
+    case ShapeKind::Line:
+        break;
+    }
+    return 2;
+}
+
+QJsonObject shape_to_json(const ShapeGeometry& shape)
+{
+    QJsonArray anchors;
+    for (const QPointF& anchor : shape.anchors) {
+        anchors.append(anchor.x());
+        anchors.append(anchor.y());
+    }
+    return { { "kind", shape_kind_name(shape.kind) }, { "anchors", anchors } };
+}
+
+std::optional<ShapeGeometry> shape_from_json(const QJsonValue& value)
+{
+    if (!value.isObject())
+        return std::nullopt;
+    const QJsonObject object = value.toObject();
+    const std::optional<ShapeKind> kind = shape_kind_from_name(object.value("kind").toString());
+    const QJsonArray coordinates = object.value("anchors").toArray();
+    if (!kind || std::size_t(coordinates.size()) != 2 * anchor_count(*kind))
+        return std::nullopt;
+    ShapeGeometry shape { *kind, {} };
+    for (qsizetype i = 0; i + 1 < coordinates.size(); i += 2)
+        shape.anchors.emplace_back(coordinates[i].toDouble(), coordinates[i + 1].toDouble());
+    return shape;
+}
+
 QJsonObject stroke_to_json(const Stroke& stroke)
 {
-    return {
+    QJsonObject object {
         { "id", static_cast<double>(stroke.id) },
         { "kind", kind_name(stroke.kind) },
         { "argb", static_cast<double>(stroke.argb) },
         { "width", stroke.width },
         { "points", QString::fromLatin1(encode_points(stroke.points)) },
     };
+    if (stroke.shape)
+        object.insert("shape", shape_to_json(*stroke.shape));
+    return object;
 }
 
 Stroke stroke_from_json(const QJsonObject& object)
@@ -80,6 +150,7 @@ Stroke stroke_from_json(const QJsonObject& object)
     stroke.argb = static_cast<std::uint32_t>(object.value("argb").toDouble(0xff000000));
     stroke.width = static_cast<float>(object.value("width").toDouble(1.5));
     stroke.points = decode_points(object.value("points").toString().toLatin1());
+    stroke.shape = shape_from_json(object.value("shape"));
     return stroke;
 }
 

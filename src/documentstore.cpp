@@ -1,5 +1,6 @@
 #include "documentstore.h"
 
+#include "shaperecognition.h"
 #include "storage.h"
 #include <algorithm>
 
@@ -45,7 +46,30 @@ std::vector<Stroke> shift_strokes(std::vector<Stroke> strokes, const std::vector
             point.x += delta_x;
             point.y += delta_y;
         }
+        if (!stroke.shape)
+            continue;
+        for (auto& anchor : stroke.shape->anchors)
+            anchor += delta_pt;
     }
+    return strokes;
+}
+
+std::vector<Stroke> replaced_strokes(std::vector<Stroke> strokes, const std::vector<Stroke>& replacements)
+{
+    for (auto& stroke : strokes) {
+        const auto match = std::ranges::find(replacements, stroke.id, &Stroke::id);
+        if (match != replacements.end())
+            stroke = *match;
+    }
+    return strokes;
+}
+
+std::vector<Stroke> new_strokes_of(const std::vector<std::pair<std::size_t, Stroke>>& entries)
+{
+    std::vector<Stroke> strokes;
+    strokes.reserve(entries.size());
+    for (const auto& entry : entries)
+        strokes.push_back(entry.second);
     return strokes;
 }
 
@@ -96,6 +120,8 @@ std::vector<Stroke> forward_strokes(std::vector<Stroke> strokes, const Command& 
         return erase_strokes(std::move(strokes), ids_of(command.strokes));
     case Kind::MoveStrokes:
         return shift_strokes(std::move(strokes), command.ids, command.delta_pt);
+    case Kind::ReplaceStrokes:
+        return replaced_strokes(std::move(strokes), new_strokes_of(command.strokes));
     case Kind::InsertPage:
         break;
     }
@@ -112,6 +138,8 @@ std::vector<Stroke> backward_strokes(std::vector<Stroke> strokes, const Command&
         return insert_strokes(std::move(strokes), command.strokes);
     case Kind::MoveStrokes:
         return shift_strokes(std::move(strokes), command.ids, -command.delta_pt);
+    case Kind::ReplaceStrokes:
+        return replaced_strokes(std::move(strokes), command.previous);
     case Kind::InsertPage:
         break;
     }
@@ -288,6 +316,37 @@ void DocumentStore::remove_strokes_inplace(int page, const std::vector<std::uint
     command.page = page;
     command.strokes = std::move(entries);
     record_inplace(std::move(command));
+}
+
+void DocumentStore::replace_strokes_inplace(int page, std::vector<Stroke> strokes)
+{
+    if (!valid_page(page))
+        return;
+    const auto& current = m_document.pages[static_cast<std::size_t>(page)].strokes;
+    Command command;
+    command.kind = Command::Kind::ReplaceStrokes;
+    command.page = page;
+    for (auto& stroke : strokes) {
+        const auto match = std::ranges::find(current, stroke.id, &Stroke::id);
+        if (match == current.end() || stroke.points.empty())
+            continue;
+        command.previous.push_back(*match);
+        command.strokes.emplace_back(static_cast<std::size_t>(match - current.begin()), std::move(stroke));
+    }
+    if (command.strokes.empty())
+        return;
+    record_inplace(std::move(command));
+}
+
+void DocumentStore::transform_strokes_inplace(int page, const std::vector<std::uint64_t>& ids, const QTransform& transform)
+{
+    if (!valid_page(page) || transform.isIdentity())
+        return;
+    std::vector<Stroke> transformed;
+    for (const auto& stroke : m_document.pages[static_cast<std::size_t>(page)].strokes)
+        if (contains_id(ids, stroke.id))
+            transformed.push_back(transform_stroke(stroke, transform));
+    replace_strokes_inplace(page, std::move(transformed));
 }
 
 void DocumentStore::move_strokes_inplace(int page, const std::vector<std::uint64_t>& ids, QPointF delta_pt)

@@ -3,15 +3,17 @@
 #include "model.h"
 #include <QObject>
 #include <QPointF>
+#include <QTransform>
 #include <QTimer>
 #include <utility>
 #include <vector>
 
 struct Command {
-    enum class Kind { AddStrokes, RemoveStrokes, MoveStrokes, InsertPage };
+    enum class Kind { AddStrokes, RemoveStrokes, MoveStrokes, ReplaceStrokes, InsertPage };
     Kind kind = Kind::AddStrokes;
     int page = 0;
     std::vector<std::pair<std::size_t, Stroke>> strokes;
+    std::vector<Stroke> previous;
     std::vector<std::uint64_t> ids;
     QPointF delta_pt;
     Page inserted_page;
@@ -38,6 +40,8 @@ public:
     void remove_strokes_inplace(int page, const std::vector<std::uint64_t>& ids);
     std::vector<std::uint64_t> add_strokes_inplace(int page, std::vector<Stroke> strokes);
     std::vector<std::uint64_t> duplicate_strokes_inplace(int page, const std::vector<std::uint64_t>& ids, QPointF offset_pt);
+    void replace_strokes_inplace(int page, std::vector<Stroke> strokes);
+    void transform_strokes_inplace(int page, const std::vector<std::uint64_t>& ids, const QTransform& transform);
     void move_strokes_inplace(int page, const std::vector<std::uint64_t>& ids, QPointF delta_pt);
     void set_autosave_delay_inplace(int milliseconds);
     Q_INVOKABLE void insertBlankPage(int after_page, int page_template);

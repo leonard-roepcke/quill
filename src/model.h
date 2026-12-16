@@ -1,17 +1,25 @@
 #pragma once
 
 #include <QString>
+#include <QPointF>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 enum class Tool { Pen, Highlighter, Eraser, Lasso };
 enum class PageTemplate { Blank, Lined, Grid };
 enum class StrokeKind { Pen, Highlighter, Fill };
+enum class ShapeKind { Line, Rectangle, Ellipse, Triangle };
 
 struct InkPoint {
     float x = 0;
     float y = 0;
     float pressure = 1;
+};
+
+struct ShapeGeometry {
+    ShapeKind kind = ShapeKind::Line;
+    std::vector<QPointF> anchors;
 };
 
 struct Stroke {
@@ -20,6 +28,7 @@ struct Stroke {
     std::uint32_t argb = 0xff000000;
     float width = 1.5f;
     std::vector<InkPoint> points;
+    std::optional<ShapeGeometry> shape;
 };
 
 struct Page {

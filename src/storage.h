@@ -7,7 +7,7 @@
 #include <QStringList>
 #include <optional>
 
-inline constexpr int quill_format_version = 1;
+inline constexpr int quill_format_version = 2;
 
 QString sidecar_path_for(const QString& pdf_path);
 QString pdf_path_for_sidecar(const QString& sidecar_path);
