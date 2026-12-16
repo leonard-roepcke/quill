@@ -462,6 +462,28 @@ void TabsTests::three_tabs_show_one_canvas()
     save_grab(gpu, "tabs.png");
 }
 
+void TabsTests::scrolled_page_never_covers_tab_strip()
+{
+    QTemporaryDir dir;
+    TabsModel tabs(nullptr, test_paths(dir), {});
+    QVERIFY(tabs.open(write_pdf(dir, "a.pdf", 50)));
+    auto app = hosted_app(tabs, dir);
+    QVERIFY2(app->gpu, qPrintable(app->error));
+    GpuWindow& gpu = *app->gpu;
+    const std::vector<InkCanvas*> canvases = canvases_below(gpu.window.contentItem());
+    InkCanvas* shown = canvas_for(canvases, tabs.current()->store());
+    QVERIFY(shown);
+    QTRY_VERIFY_WITH_TIMEOUT(shows_only(gpu, shown, canvases), 5000);
+    const QImage before = grab_gpu_window(gpu);
+    const QPoint strip_point(before.width() / 2, 20);
+    const QRgb strip_color = before.pixel(strip_point);
+    shown->setProperty("contentY", 400.0);
+    const QImage after = grab_gpu_window(gpu);
+    QCOMPARE(after.pixel(strip_point), strip_color);
+    QCOMPARE(after.pixel(QPoint(after.width() / 3, 34)), before.pixel(QPoint(before.width() / 3, 34)));
+    QVERIFY(no_warnings(*app));
+}
+
 void TabsTests::editor_shows_shape_selection_image_and_color_menu()
 {
     QTemporaryDir dir;

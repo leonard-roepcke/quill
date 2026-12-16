@@ -157,7 +157,7 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             anchors.verticalCenterOffset: 2
             text: tab.title
-            elide: Text.ElideMiddle
+            elide: Text.ElideRight
             color: tab.active ? Mn.ink : Mn.muted
             font.family: Mn.fontSans
             font.pixelSize: Mn.fsSm

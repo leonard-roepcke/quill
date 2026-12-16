@@ -61,6 +61,7 @@ ApplicationWindow {
 
         TabStrip {
             id: strip
+            z: 1
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
@@ -68,6 +69,7 @@ ApplicationWindow {
 
         TabPages {
             id: pages
+            clip: true
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: strip.bottom
