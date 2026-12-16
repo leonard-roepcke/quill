@@ -9,7 +9,7 @@
 #include <vector>
 
 enum class Tool { Pen, Highlighter, Eraser, Lasso, Laser };
-enum class PageTemplate { Blank, Lined, Grid };
+enum class PageTemplate { Blank, Lined, Grid, Dotted };
 enum class StrokeKind { Pen, Highlighter, Fill };
 enum class ShapeKind { Line, Rectangle, Ellipse, Triangle };
 

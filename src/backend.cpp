@@ -159,7 +159,7 @@ bool Backend::open(const QString& path_or_url)
 
 bool Backend::newNotebook(int page_template)
 {
-    const auto clamped = std::clamp(page_template, 0, static_cast<int>(PageTemplate::Grid));
+    const auto clamped = std::clamp(page_template, 0, static_cast<int>(PageTemplate::Dotted));
     const QString stem = tr("Notebook %1").arg(QDateTime::currentDateTime().toString("yyyy-MM-dd HHmm"));
     const QString path = unique_notebook_path(notebook_directory(), stem);
     const Document document = new_notebook(path, static_cast<PageTemplate>(clamped));

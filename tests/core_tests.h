@@ -8,6 +8,7 @@ private slots:
     void points_roundtrip_through_base64();
     void storage_roundtrips_notebook();
     void storage_rejects_garbage_and_newer_versions();
+    void dotted_template_roundtrips_and_draws_dots();
     void storage_builds_pages_from_pdf();
     void storage_prefers_sidecar_over_pdf();
     void save_is_atomic_and_keeps_old_file_on_failure();

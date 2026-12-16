@@ -452,7 +452,7 @@ void DocumentStore::move_strokes_inplace(int page, const std::vector<std::uint64
 
 void DocumentStore::insertBlankPage(int after_page, int page_template)
 {
-    const auto clamped_template = std::clamp(page_template, 0, static_cast<int>(PageTemplate::Grid));
+    const auto clamped_template = std::clamp(page_template, 0, static_cast<int>(PageTemplate::Dotted));
     Command command;
     command.kind = Command::Kind::InsertPage;
     command.page = std::clamp(after_page + 1, 0, page_count());

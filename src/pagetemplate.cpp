@@ -26,6 +26,18 @@ std::vector<QLineF> grid_lines(QSizeF size)
     return lines;
 }
 
+std::vector<QLineF> dot_marks(QSizeF size)
+{
+    std::vector<QLineF> marks;
+    for (double row = dot_spacing_pt; row < size.height(); row += dot_spacing_pt) {
+        for (double column = dot_spacing_pt; column < size.width(); column += dot_spacing_pt) {
+            marks.emplace_back(column - dot_radius_pt, row, column + dot_radius_pt, row);
+            marks.emplace_back(column, row - dot_radius_pt, column, row + dot_radius_pt);
+        }
+    }
+    return marks;
+}
+
 }
 
 std::vector<QLineF> template_lines(PageTemplate page_template, QSizeF size_pt)
@@ -35,6 +47,8 @@ std::vector<QLineF> template_lines(PageTemplate page_template, QSizeF size_pt)
         return horizontal_lines(size_pt, lined_top_margin_pt, lined_spacing_pt);
     case PageTemplate::Grid:
         return grid_lines(size_pt);
+    case PageTemplate::Dotted:
+        return dot_marks(size_pt);
     case PageTemplate::Blank:
         break;
     }

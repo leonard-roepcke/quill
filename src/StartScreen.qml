@@ -66,7 +66,7 @@ Rectangle {
                 Layout.fillWidth: true
                 spacing: Mn.s3
                 Repeater {
-                    model: [qsTr("Blank"), qsTr("Lined"), qsTr("Grid")]
+                    model: [qsTr("Blank"), qsTr("Lined"), qsTr("Grid"), qsTr("Dotted")]
                     TemplateCard {
                         required property string modelData
                         required property int index
@@ -223,6 +223,18 @@ Rectangle {
                 height: page.height
                 color: Mn.lineStrong
                 opacity: 0.45
+            }
+        }
+        Repeater {
+            model: page.template === 3 ? 7 * 9 : 0
+            Rectangle {
+                required property int index
+                x: 4 + (index % 7) * 9
+                y: 4 + Math.floor(index / 7) * 9
+                width: 2
+                height: 2
+                radius: 1
+                color: Mn.lineStrong
             }
         }
     }

@@ -24,6 +24,8 @@ QString template_name(PageTemplate page_template)
         return "lined";
     case PageTemplate::Grid:
         return "grid";
+    case PageTemplate::Dotted:
+        return "dotted";
     case PageTemplate::Blank:
         break;
     }
@@ -36,6 +38,8 @@ PageTemplate template_from_name(const QString& name)
         return PageTemplate::Lined;
     if (name == "grid")
         return PageTemplate::Grid;
+    if (name == "dotted")
+        return PageTemplate::Dotted;
     return PageTemplate::Blank;
 }
 

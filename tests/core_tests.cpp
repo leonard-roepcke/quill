@@ -4,6 +4,7 @@
 #include "../src/cli.h"
 #include "../src/documentstore.h"
 #include "../src/geometry.h"
+#include "../src/pagetemplate.h"
 #include "../src/shaperecognition.h"
 #include "../src/storage.h"
 #include "../src/theme.h"
@@ -290,6 +291,21 @@ void CoreTests::storage_roundtrips_notebook()
     QVERIFY(loaded->pdf_path.isEmpty());
 }
 
+void CoreTests::dotted_template_roundtrips_and_draws_dots()
+{
+    QTemporaryDir dir;
+    const QString path = dir.filePath("dots.quill");
+    QVERIFY(!save_document(new_notebook(path, PageTemplate::Dotted)).has_value());
+    const auto loaded = load_document(path);
+    QVERIFY(loaded.has_value());
+    QCOMPARE(loaded->pages[0].page_template, PageTemplate::Dotted);
+    const std::vector<QLineF> marks = template_lines(PageTemplate::Dotted, QSizeF(40, 40));
+    QCOMPARE(int(marks.size()), 8);
+    for (const QLineF& mark : marks)
+        QVERIFY(mark.length() <= 2 * dot_radius_pt + 1e-9);
+    QCOMPARE(marks.front().center(), QPointF(dot_spacing_pt, dot_spacing_pt));
+}
+
 void CoreTests::storage_rejects_garbage_and_newer_versions()
 {
     QTemporaryDir dir;
@@ -464,7 +480,7 @@ void CoreTests::insert_page_undo_redo()
     QCOMPARE(store->pageTemplateAt(1), int(PageTemplate::Lined));
     store->insertBlankPage(1, 99);
     QCOMPARE(store->page_count(), 3);
-    QCOMPARE(store->document().pages[2].page_template, PageTemplate::Grid);
+    QCOMPARE(store->document().pages[2].page_template, PageTemplate::Dotted);
     store->undo();
     store->undo();
     QCOMPARE(store->page_count(), 1);

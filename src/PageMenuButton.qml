@@ -32,7 +32,7 @@ BarButton {
             Row {
                 spacing: Mn.s2
                 Repeater {
-                    model: [qsTr("Blank"), qsTr("Lined"), qsTr("Grid")]
+                    model: [qsTr("Blank"), qsTr("Lined"), qsTr("Grid"), qsTr("Dotted")]
                     TemplateTile {
                         required property string modelData
                         required property int index
@@ -133,6 +133,18 @@ BarButton {
                         height: sheet.height
                         color: Mn.lineStrong
                         opacity: 0.5
+                    }
+                }
+                Repeater {
+                    model: tile.template === 3 ? 5 * 7 : 0
+                    Rectangle {
+                        required property int index
+                        x: 5 + (index % 5) * 8
+                        y: 5 + Math.floor(index / 5) * 8
+                        width: 2
+                        height: 2
+                        radius: 1
+                        color: Mn.lineStrong
                     }
                 }
             }

@@ -32,7 +32,7 @@ int stroke_count(const Page& page)
 
 QJsonObject page_json(const Page& page)
 {
-    static const QStringList templates { "blank", "lined", "grid" };
+    static const QStringList templates { "blank", "lined", "grid", "dotted" };
     return {
         { "pdf_index", page.pdf_index },
         { "template", templates.value(static_cast<int>(page.page_template)) },
