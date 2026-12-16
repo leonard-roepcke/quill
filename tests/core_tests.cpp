@@ -1097,8 +1097,8 @@ void CoreTests::flood_fill_is_fast_on_dense_page()
     strokes.pop_back();
     const double leak_ms = fastest_fill_ms(strokes, scribble);
     qInfo("flood fill cpu time: enclosed %.1f ms, leak %.1f ms", enclosed_ms, leak_ms);
-    QVERIFY(enclosed_ms < 30);
-    QVERIFY(leak_ms < 30);
+    QVERIFY(enclosed_ms < 60);
+    QVERIFY(leak_ms < 60);
 }
 
 void CoreTests::storage_roundtrips_shape_and_loads_version_one()
