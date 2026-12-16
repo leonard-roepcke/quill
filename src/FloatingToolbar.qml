@@ -11,6 +11,7 @@ Rectangle {
         highlighter: "M7 13 L14 6 L18 10 L11 17 Z M7 13 L5 19 L11 17 M4 21 H20",
         eraser: "M4 15 L12 7 L18 13 L12 19 H8 Z M8 11 L14 17 M12 19 H20",
         lassoRect: "M4 5 H8 M11 5 H13 M16 5 H20 V9 M20 12 V14 M20 17 V20 H16 M13 20 H11 M8 20 H4 V17 M4 14 V12 M4 9 V5",
+        laser: "M4 20 L10.5 13.5 M15 9 m-2.5 0 a2.5 2.5 0 1 0 5 0 a2.5 2.5 0 1 0 -5 0 M15 3 V4.5 M21 9 H19.5 M19.2 4.8 L18.2 5.8 M19.2 13.2 L18.2 12.2 M10.8 4.8 L11.8 5.8",
         lasso: "M12 4 C18 4 21 7 21 10 C21 13 17 15 12 15 C7 15 3 13 3 10 C3 7 6 4 12 4 Z M8 15 C6 17 7 20 10 20",
         undo: "M9 6 L4 11 L9 16 M4 11 H15 C18 11 20 13 20 16 V18",
         redo: "M15 6 L20 11 L15 16 M20 11 H9 C6 11 4 13 4 16 V18",
@@ -44,7 +45,8 @@ Rectangle {
                     { icon: bar.icons.pen, tip: qsTr("Pen (P)") },
                     { icon: bar.icons.highlighter, tip: qsTr("Highlighter (H)") },
                     { icon: bar.icons.eraser, tip: qsTr("Eraser (E)") },
-                    { icon: bar.icons.lasso, tip: qsTr("Lasso (L)") }
+                    { icon: bar.icons.lasso, tip: qsTr("Lasso (L)") },
+                    { icon: bar.icons.laser, tip: qsTr("Laser pointer (K)") }
                 ]
                 BarButton {
                     required property var modelData

@@ -38,6 +38,7 @@ ApplicationWindow {
     Shortcut { sequence: "H"; context: Qt.ApplicationShortcut; enabled: win.editing; onActivated: editor.tool = 1 }
     Shortcut { sequence: "E"; context: Qt.ApplicationShortcut; enabled: win.editing; onActivated: editor.tool = 2 }
     Shortcut { sequence: "L"; context: Qt.ApplicationShortcut; enabled: win.editing; onActivated: editor.selectLasso() }
+    Shortcut { sequence: "K"; context: Qt.ApplicationShortcut; enabled: win.editing; onActivated: editor.tool = 4 }
     Shortcut { sequence: "1"; context: Qt.ApplicationShortcut; enabled: win.editing; onActivated: editor.selectColor(0) }
     Shortcut { sequence: "2"; context: Qt.ApplicationShortcut; enabled: win.editing; onActivated: editor.selectColor(1) }
     Shortcut { sequence: "3"; context: Qt.ApplicationShortcut; enabled: win.editing; onActivated: editor.selectColor(2) }

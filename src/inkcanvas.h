@@ -1,8 +1,10 @@
 #pragma once
 
 #include "documentstore.h"
+#include "laser.h"
 #include "model.h"
 #include "strokegeometry.h"
+#include "touchgestures.h"
 #include <QColor>
 #include <QElapsedTimer>
 #include <QImage>
@@ -176,6 +178,8 @@ signals:
     void selectionRectChanged();
     void lassoModeChanged();
     void accentColorChanged();
+    void gestureUndo();
+    void gestureRedo();
 
 protected:
     QSGNode* updatePaintNode(QSGNode* old_node, UpdatePaintNodeData* data) override;
@@ -232,6 +236,11 @@ private:
 
     void touch_update_inplace(const QList<QEventPoint>& points);
     void touch_end_inplace();
+    void tap_track_inplace(const QTouchEvent& event);
+    void apply_tap_inplace(TapAction action);
+    void laser_press_inplace(QPointF item_point);
+    void laser_release_inplace();
+    void laser_tick_inplace();
     void flick_step_inplace();
     void scroll_by_inplace(QPointF delta);
     void set_view_inplace(double zoom, QPointF content_origin);
@@ -286,6 +295,9 @@ private:
     QTimer m_flash_timer;
     std::uint64_t m_overlay_generation = 0;
     TouchGesture m_touch;
+    TapGesture m_tap;
+    LaserTrail m_laser;
+    QTimer m_laser_timer;
     QPointF m_flick_velocity;
     qint64 m_flick_last_ms = 0;
     QTimer m_flick_timer;

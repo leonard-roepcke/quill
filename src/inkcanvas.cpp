@@ -696,6 +696,8 @@ public:
         selection_frame = appended_isolated(selection_shift, line_node({}, Qt::blue));
         selection_handles = appended_isolated(selection_shift, colored_node(StrokeKind::Pen));
         lasso = appended_isolated(overlay, line_node({}, Qt::blue));
+        laser = new LaserNode;
+        appended_isolated(this, laser);
     }
 
     QSGNode* pages_layer = nullptr;
@@ -707,6 +709,7 @@ public:
     QSGGeometryNode* selection_frame = nullptr;
     QSGGeometryNode* selection_handles = nullptr;
     QSGGeometryNode* lasso = nullptr;
+    LaserNode* laser = nullptr;
     std::map<int, PageNodes> pages;
     int live_page = -1;
     QSGGeometryNode* live = nullptr;
@@ -741,6 +744,9 @@ InkCanvas::InkCanvas(QQuickItem* parent)
     m_flash_timer.setSingleShot(true);
     m_flash_timer.setInterval(flash_ms);
     connect(&m_flash_timer, &QTimer::timeout, this, &InkCanvas::flash_done_inplace);
+    m_laser_timer.setSingleShot(true);
+    m_laser_timer.setTimerType(Qt::PreciseTimer);
+    connect(&m_laser_timer, &QTimer::timeout, this, &InkCanvas::laser_tick_inplace);
     connect(m_renderer.get(), &PageRenderer::rendered, this, &InkCanvas::raster_ready_inplace);
     attach_window_inplace(window());
 }
@@ -779,7 +785,7 @@ int InkCanvas::tool() const
 
 void InkCanvas::set_tool(int tool)
 {
-    const auto next = static_cast<Tool>(std::clamp(tool, 0, static_cast<int>(Tool::Lasso)));
+    const auto next = static_cast<Tool>(std::clamp(tool, 0, static_cast<int>(Tool::Laser)));
     if (next == m_tool)
         return;
     m_tool = next;
@@ -1161,7 +1167,8 @@ void InkCanvas::mark_input_inplace(qint64 event_ms)
 
 bool InkCanvas::pointer_active() const
 {
-    return m_live.active || m_erase.active || m_lasso.active || m_selection.dragging || m_handle.active;
+    return m_live.active || m_erase.active || m_lasso.active || m_selection.dragging || m_handle.active
+        || m_laser.drawing;
 }
 
 void InkCanvas::pointer_press_inplace(QPointF item_point, float pressure, PointerRole role)
@@ -1172,6 +1179,10 @@ void InkCanvas::pointer_press_inplace(QPointF item_point, float pressure, Pointe
     const int page = page_for_point(item_point);
     if (role == PointerRole::Erase || m_tool == Tool::Eraser) {
         erase_begin_inplace(page, page >= 0 ? item_to_page(page, item_point) : QPointF());
+        return;
+    }
+    if (m_tool == Tool::Laser) {
+        laser_press_inplace(item_point);
         return;
     }
     if (const std::optional<Handle> handle = handle_at(item_point)) {
@@ -1209,6 +1220,8 @@ void InkCanvas::pointer_move_inplace(QPointF item_point, float pressure)
         drag_extend_inplace(item_to_page(m_selection.page, item_point));
     if (m_handle.active)
         handle_extend_inplace(item_to_page(m_selection.page, item_point));
+    if (m_laser.drawing)
+        m_laser = laser_moved(std::move(m_laser), item_point + m_origin);
 }
 
 void InkCanvas::pointer_release_inplace()
@@ -1223,6 +1236,8 @@ void InkCanvas::pointer_release_inplace()
         drag_commit_inplace();
     if (m_handle.active)
         handle_commit_inplace();
+    if (m_laser.drawing)
+        laser_release_inplace();
 }
 
 void InkCanvas::stroke_begin_inplace(int page, QPointF page_point, float pressure)
@@ -1610,6 +1625,7 @@ void InkCanvas::refresh_selection_rect_inplace()
 void InkCanvas::touchEvent(QTouchEvent* event)
 {
     event->accept();
+    tap_track_inplace(*event);
     if (pen_near() || pointer_active()) {
         m_touch = {};
         return;
@@ -1875,6 +1891,7 @@ QSGNode* InkCanvas::updatePaintNode(QSGNode* old_node, UpdatePaintNodeData*)
     sync_pages_inplace(*root);
     sync_live_inplace(*root);
     sync_overlay_inplace(*root);
+    sync_laser_node_inplace(*root->laser, m_laser, m_laser.zoom == m_zoom ? laser_alpha(m_laser, m_clock.elapsed()) : 0.0f);
     return root;
 }
 

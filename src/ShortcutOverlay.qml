@@ -8,6 +8,7 @@ Rectangle {
 
     readonly property var rows: [
         ["P / H / E / L", qsTr("Pen, highlighter, eraser, lasso")],
+        ["K", qsTr("Laser pointer")],
         ["L (again)", qsTr("Switch freeform / rectangle lasso")],
         ["1 – 5", qsTr("Pick a color")],
         ["Ctrl+Z", qsTr("Undo")],
