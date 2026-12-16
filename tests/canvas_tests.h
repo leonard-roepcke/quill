@@ -35,6 +35,13 @@ private slots:
     void canvas_duplicate_selection_is_one_undo_step();
     void canvas_selection_rect_follows_view();
     void canvas_fill_renders_pixels();
+    void canvas_tap_selects_stroke();
+    void canvas_rectangle_handle_keeps_rectangle();
+    void canvas_ellipse_handle_resizes();
+    void canvas_line_endpoint_drag();
+    void canvas_corner_handles_scale_selection();
+    void canvas_held_line_snaps_to_rectangle_corner();
+    void canvas_scribble_fills_drawn_circle();
     void benchmark_tessellation();
     void benchmark_page_render();
 };

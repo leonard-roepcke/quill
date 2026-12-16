@@ -7,4 +7,4 @@ cd "$ROOT/build/tests"
 
 qmake6 "$ROOT/tests/quill_tests.pro"
 make -j"$(nproc)"
-QT_QPA_PLATFORM=offscreen ./quill_tests "$@"
+./quill_tests "$@" </dev/null

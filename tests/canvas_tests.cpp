@@ -1,6 +1,7 @@
 #include "canvas_tests.h"
 
 #include "documentstore.h"
+#include "geometry.h"
 #include "inkcanvas.h"
 #include "shaperecognition.h"
 #include "strokegeometry.h"
@@ -10,7 +11,11 @@
 #include <QTemporaryDir>
 #include <QPointingDevice>
 #include <QTabletEvent>
+#include <QQuickRenderControl>
+#include <QQuickRenderTarget>
 #include <QQuickWindow>
+#include <QTimer>
+#include <rhi/qrhi.h>
 #include <QSGRendererInterface>
 #include <QTest>
 #include <QSGGeometryNode>
@@ -61,25 +66,104 @@ Document blank_document(int pages)
     return document;
 }
 
+struct OffscreenTarget {
+    std::unique_ptr<QRhiTexture> texture;
+    std::unique_ptr<QRhiRenderBuffer> depth_stencil;
+    std::unique_ptr<QRhiTextureRenderTarget> target;
+    std::unique_ptr<QRhiRenderPassDescriptor> pass;
+};
+
 struct CanvasFixture {
-    QQuickWindow window;
+    QQuickRenderControl control;
     DocumentStore store;
+    QQuickWindow window {&control};
+    OffscreenTarget offscreen;
     InkCanvas* canvas = nullptr;
 };
+
+OffscreenTarget make_offscreen_target(QRhi* rhi, QSize size)
+{
+    OffscreenTarget result;
+    result.texture.reset(rhi->newTexture(QRhiTexture::RGBA8, size, 1, QRhiTexture::RenderTarget | QRhiTexture::UsedAsTransferSource));
+    if (!result.texture->create())
+        return {};
+    result.depth_stencil.reset(rhi->newRenderBuffer(QRhiRenderBuffer::DepthStencil, size, 1));
+    if (!result.depth_stencil->create())
+        return {};
+    QRhiTextureRenderTargetDescription description {QRhiColorAttachment(result.texture.get())};
+    description.setDepthStencilBuffer(result.depth_stencil.get());
+    result.target.reset(rhi->newTextureRenderTarget(description));
+    result.pass.reset(result.target->newCompatibleRenderPassDescriptor());
+    result.target->setRenderPassDescriptor(result.pass.get());
+    if (!result.target->create())
+        return {};
+    return result;
+}
+
+void render_frame_inplace(CanvasFixture& fixture)
+{
+    fixture.control.polishItems();
+    fixture.control.beginFrame();
+    fixture.control.sync();
+    fixture.control.render();
+    fixture.control.endFrame();
+}
+
+QImage read_target(CanvasFixture& fixture)
+{
+    QRhi* rhi = fixture.window.rhi();
+    QRhiCommandBuffer* buffer = nullptr;
+    if (rhi->beginOffscreenFrame(&buffer) != QRhi::FrameOpSuccess)
+        return {};
+    QRhiReadbackResult result;
+    QRhiResourceUpdateBatch* batch = rhi->nextResourceUpdateBatch();
+    batch->readBackTexture(QRhiReadbackDescription(fixture.offscreen.texture.get()), &result);
+    buffer->resourceUpdate(batch);
+    rhi->endOffscreenFrame();
+    const QImage image(reinterpret_cast<const uchar*>(result.data.constData()), result.pixelSize.width(),
+        result.pixelSize.height(), QImage::Format_RGBA8888_Premultiplied);
+    const QImage upright = rhi->isYUpInFramebuffer() ? image.flipped(Qt::Vertical) : image.copy();
+    return upright.convertToFormat(QImage::Format_ARGB32);
+}
+
+QImage grab(CanvasFixture& fixture)
+{
+    render_frame_inplace(fixture);
+    return read_target(fixture);
+}
 
 std::unique_ptr<CanvasFixture> make_fixture(Document document)
 {
     auto fixture = std::make_unique<CanvasFixture>();
+    const QSize size(600, 800);
     fixture->window.setColor(QColor(40, 40, 40));
-    fixture->window.resize(600, 800);
+    fixture->window.setGeometry(QRect(QPoint(0, 0), size));
     fixture->canvas = new InkCanvas(fixture->window.contentItem());
-    fixture->canvas->setSize(QSizeF(600, 800));
+    fixture->canvas->setSize(QSizeF(size));
     fixture->store.reset_inplace(std::move(document));
     fixture->canvas->set_store(&fixture->store);
-    fixture->window.show();
-    if (!QTest::qWaitForWindowExposed(&fixture->window))
+    if (!fixture->control.initialize())
         return nullptr;
+    if (fixture->window.rendererInterface()->graphicsApi() != QSGRendererInterface::OpenGL)
+        return nullptr;
+    fixture->offscreen = make_offscreen_target(fixture->window.rhi(), size);
+    if (!fixture->offscreen.target)
+        return nullptr;
+    fixture->window.setRenderTarget(QQuickRenderTarget::fromRhiRenderTarget(fixture->offscreen.target.get()));
+    CanvasFixture* raw = fixture.get();
+    const auto schedule = [raw] { QTimer::singleShot(0, &raw->window, [raw] { render_frame_inplace(*raw); }); };
+    QObject::connect(&fixture->control, &QQuickRenderControl::renderRequested, &fixture->window, schedule);
+    QObject::connect(&fixture->control, &QQuickRenderControl::sceneChanged, &fixture->window, schedule);
+    render_frame_inplace(*fixture);
     return fixture;
+}
+
+QImage saved(QImage image, const QString& name)
+{
+    const QString directory = qEnvironmentVariable("QUILL_TEST_GRABS");
+    if (!directory.isEmpty())
+        image.save(directory + QStringLiteral("/") + name + QStringLiteral(".png"));
+    return image;
 }
 
 int dark_pixels(const QImage& image)
@@ -135,19 +219,6 @@ void system_tablet(QWindow* window, const QPointingDevice* device, QPointF posit
     QWindowSystemInterface::handleTabletEvent(window, device, position, window->mapToGlobal(position), buttons, pressure,
         0, 0, 0, 0, 0, Qt::NoModifier);
     QWindowSystemInterface::flushWindowSystemEvents();
-}
-
-QImage settled_grab(QQuickWindow* window)
-{
-    QImage previous = window->grabWindow();
-    for (int attempt = 0; attempt < 20; ++attempt) {
-        QTest::qWait(60);
-        QImage current = window->grabWindow();
-        if (current.size() == previous.size())
-            return current;
-        previous = std::move(current);
-    }
-    return previous;
 }
 
 int changed_pixels(const QImage& before, const QImage& after)
@@ -282,6 +353,89 @@ Stroke fill_square(std::uint64_t id, QRectF rect, std::uint32_t argb)
     stroke.argb = argb;
     stroke.points = polygon({rect.topLeft(), rect.topRight(), rect.bottomRight(), rect.bottomLeft()});
     return stroke;
+}
+
+Stroke shape_stroke(std::uint64_t id, ShapeKind kind, std::vector<QPointF> anchors)
+{
+    Stroke stroke;
+    stroke.id = id;
+    stroke.width = 2.0f;
+    stroke.shape = ShapeGeometry {kind, std::move(anchors)};
+    stroke.points = shape_points(*stroke.shape, 0.8f);
+    return stroke;
+}
+
+Document shape_document(std::vector<Stroke> strokes)
+{
+    Document document = blank_document(1);
+    document.next_stroke_id = strokes.size() + 1;
+    document.pages[0].strokes = std::move(strokes);
+    return document;
+}
+
+QPointF nearest_to(const std::vector<QPointF>& points, QPointF target)
+{
+    return *std::min_element(points.begin(), points.end(), [target](QPointF left, QPointF right) {
+        return QLineF(left, target).length() < QLineF(right, target).length();
+    });
+}
+
+std::vector<QPoint> straight_path(QPoint from, QPoint to, int steps)
+{
+    std::vector<QPoint> path;
+    for (int i = 0; i <= steps; ++i)
+        path.push_back(from + (to - from) * i / steps);
+    return path;
+}
+
+void tap_mouse(QWindow* window, QPoint point)
+{
+    QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, point);
+    QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, point);
+}
+
+const Stroke& stroke_with_id(const DocumentStore& store, std::uint64_t id)
+{
+    const auto& strokes = store.document().pages[0].strokes;
+    return *std::find_if(strokes.begin(), strokes.end(), [id](const Stroke& stroke) { return stroke.id == id; });
+}
+
+bool is_rectangle(const ShapeGeometry& geometry)
+{
+    if (geometry.kind != ShapeKind::Rectangle || geometry.anchors.size() != 4)
+        return false;
+    for (std::size_t i = 0; i < 4; ++i) {
+        const QPointF first = geometry.anchors[(i + 1) % 4] - geometry.anchors[i];
+        const QPointF second = geometry.anchors[(i + 2) % 4] - geometry.anchors[(i + 1) % 4];
+        const double dot = first.x() * second.x() + first.y() * second.y();
+        if (std::abs(dot) > 1e-3 * QLineF(QPointF(), first).length() * QLineF(QPointF(), second).length())
+            return false;
+    }
+    return true;
+}
+
+std::vector<InkPoint> circle_path_points(QPointF center, double radius, int steps)
+{
+    std::vector<InkPoint> points;
+    for (int i = 0; i <= steps; ++i) {
+        const double angle = 2.0 * 3.14159265358979 * i / steps;
+        points.push_back({static_cast<float>(center.x() + radius * std::cos(angle)),
+            static_cast<float>(center.y() + radius * std::sin(angle)), 1.0f});
+    }
+    return points;
+}
+
+std::vector<QPoint> item_path(InkCanvas* canvas, const std::vector<InkPoint>& points)
+{
+    std::vector<QPoint> path;
+    for (const InkPoint& point : points)
+        path.push_back(item_point(canvas, 0, QPointF(point.x, point.y)));
+    return path;
+}
+
+QPoint item_of(InkCanvas* canvas, QPointF page_point)
+{
+    return item_point(canvas, 0, page_point);
 }
 
 }
@@ -437,16 +591,14 @@ void CanvasTests::canvas_mouse_draws_stroke()
     InkCanvas* canvas = fixture->canvas;
     canvas->set_pen_width(4);
     QCOMPARE(canvas->page_layout().rects.size(), 2u);
-    const QImage blank = fixture->window.grabWindow();
+    const QImage blank = grab(*fixture);
     const int before = dark_pixels(blank);
     drag_mouse(&fixture->window, horizontal_path(item_point(canvas, 0, QPointF(100, 100)), 200, 20));
     const auto& strokes = fixture->store.document().pages[0].strokes;
     QCOMPARE(strokes.size(), 1u);
     QVERIFY(strokes[0].points.size() >= 10);
     QCOMPARE(fixture->store.document().pages[1].strokes.size(), 0u);
-    if (fixture->window.rendererInterface()->graphicsApi() == QSGRendererInterface::Software)
-        QSKIP("ink pixels need a hardware scene graph backend; run with QT_QPA_PLATFORM=wayland");
-    const QImage inked = fixture->window.grabWindow();
+    const QImage inked = saved(grab(*fixture), QStringLiteral("mouse_stroke"));
     QVERIFY(dark_pixels(inked) > before + 200);
 }
 
@@ -567,9 +719,9 @@ void CanvasTests::canvas_shows_pdf_raster()
     auto fixture = make_fixture(std::move(document));
     QVERIFY(fixture);
     const QPoint inside = item_point(fixture->canvas, 0, QPointF(250, 392));
-    QTRY_VERIFY_WITH_TIMEOUT(qGray(fixture->window.grabWindow().pixel(inside)) < 60, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(qGray(grab(*fixture).pixel(inside)) < 60, 5000);
     const QPoint outside = item_point(fixture->canvas, 0, QPointF(50, 100));
-    QVERIFY(qGray(fixture->window.grabWindow().pixel(outside)) > 200);
+    QVERIFY(qGray(grab(*fixture).pixel(outside)) > 200);
 }
 
 void CanvasTests::canvas_live_ink_renders_mid_stroke()
@@ -578,7 +730,7 @@ void CanvasTests::canvas_live_ink_renders_mid_stroke()
     QVERIFY(fixture);
     InkCanvas* canvas = fixture->canvas;
     canvas->set_pen_width(4);
-    const QImage blank = settled_grab(&fixture->window);
+    const QImage blank = grab(*fixture);
     const int empty_before = empty_geometry_nodes(canvas);
     const QPointingDevice pen("pen", 9002, QInputDevice::DeviceType::Stylus, QPointingDevice::PointerType::Pen,
         QInputDevice::Capability::Position | QInputDevice::Capability::Pressure, 1, 2);
@@ -586,23 +738,17 @@ void CanvasTests::canvas_live_ink_renders_mid_stroke()
     system_tablet(&fixture->window, &pen, path.front(), 0.6, Qt::LeftButton);
     for (std::size_t i = 1; i < path.size(); ++i)
         system_tablet(&fixture->window, &pen, path[i], 0.6, Qt::LeftButton);
-    const QImage inked = fixture->window.grabWindow();
+    const QImage inked = grab(*fixture);
     QCOMPARE(fixture->store.document().pages[0].strokes.size(), 0u);
-    const bool software = fixture->window.rendererInterface()->graphicsApi() == QSGRendererInterface::Software;
-    if (!software)
-        QVERIFY2(changed_pixels(blank, inked) > 200, qPrintable(QString::number(changed_pixels(blank, inked))));
+    QVERIFY2(changed_pixels(blank, inked) > 200, qPrintable(QString::number(changed_pixels(blank, inked))));
     QCOMPARE(empty_before, 0);
     QCOMPARE(empty_geometry_nodes(canvas), 0);
     system_tablet(&fixture->window, &pen, path.back(), 0, Qt::NoButton);
     QCOMPARE(fixture->store.document().pages[0].strokes.size(), 1u);
-    if (software)
-        QSKIP("ink pixels need a hardware scene graph backend; run with QT_QPA_PLATFORM=wayland");
 }
 
 void CanvasTests::canvas_every_tool_previews_mid_gesture()
 {
-    if (QGuiApplication::platformName() == QLatin1String("offscreen"))
-        QSKIP("ink pixels need a hardware scene graph backend; run with QT_QPA_PLATFORM=wayland");
     const std::vector<Tool> tools = {Tool::Pen, Tool::Highlighter, Tool::Lasso, Tool::Eraser};
     for (const Tool tool : tools) {
         Document document = blank_document(1);
@@ -615,13 +761,13 @@ void CanvasTests::canvas_every_tool_previews_mid_gesture()
         canvas->set_tool(static_cast<int>(tool));
         canvas->set_pen_width(tool == Tool::Highlighter ? 14 : 4);
         canvas->set_color(QColor(0x20, 0x40, 0xd0));
-        const QImage blank = settled_grab(&fixture->window);
+        const QImage blank = grab(*fixture);
         const QPoint top = item_point(canvas, 0, QPointF(200, 30));
         const QPoint bottom = item_point(canvas, 0, QPointF(260, 120));
         QTest::mousePress(&fixture->window, Qt::LeftButton, Qt::NoModifier, top);
         for (int i = 1; i <= 20; ++i)
             QTest::mouseMove(&fixture->window, top + QPoint((i % 2) * 60, (bottom.y() - top.y()) * i / 20));
-        const QImage mid = fixture->window.grabWindow();
+        const QImage mid = grab(*fixture);
         QVERIFY2(changed_pixels(blank, mid) > 50, qPrintable(QString::number(static_cast<int>(tool))));
         QTest::mouseRelease(&fixture->window, Qt::LeftButton, Qt::NoModifier, bottom);
     }
@@ -662,7 +808,7 @@ void CanvasTests::canvas_hold_snaps_shape()
     for (std::size_t i = 1; i < path.size(); ++i)
         QTest::mouseMove(&fixture->window, path[i]);
     QTest::qWait(600);
-    fixture->window.grabWindow();
+    grab(*fixture);
     QCOMPARE(empty_geometry_nodes(canvas), 0);
     QCOMPARE(fixture->store.document().pages[0].strokes.size(), 0u);
     QTest::mouseMove(&fixture->window, path.back() + QPoint(40, 40));
@@ -670,11 +816,13 @@ void CanvasTests::canvas_hold_snaps_shape()
     const auto& strokes = fixture->store.document().pages[0].strokes;
     QCOMPARE(strokes.size(), 1u);
     QCOMPARE(strokes[0].kind, StrokeKind::Pen);
+    QVERIFY(strokes[0].shape);
+    QCOMPARE(strokes[0].shape->kind, ShapeKind::Rectangle);
     QCOMPARE(strokes[0].points.size(), expected->points.size());
     for (std::size_t i = 0; i < expected->points.size(); ++i)
         QVERIFY(std::abs(strokes[0].points[i].x - expected->points[i].x) < 1e-3f
             && std::abs(strokes[0].points[i].y - expected->points[i].y) < 1e-3f);
-    fixture->window.grabWindow();
+    grab(*fixture);
     QCOMPARE(empty_geometry_nodes(canvas), 0);
 }
 
@@ -716,7 +864,7 @@ void CanvasTests::canvas_scribble_fills_closed_stroke()
     QVERIFY(std::any_of(strokes.begin(), strokes.end(), [](const Stroke& stroke) { return stroke.id == 1; }));
     QCOMPARE(fill->argb & 0x00ffffffU, 0x1f5fd6U);
     QVERIFY(polygon_area(fill->points) > 3.14 * 60 * 60);
-    fixture->window.grabWindow();
+    grab(*fixture);
     QCOMPARE(empty_geometry_nodes(canvas), 0);
     fixture->store.undo();
     QCOMPARE(fixture->store.document().pages[0].strokes.size(), 1u);
@@ -768,7 +916,7 @@ void CanvasTests::canvas_duplicate_selection_is_one_undo_step()
     QVERIFY(std::abs(copy.points[0].x - strokes[0].points[0].x - 12.0f) < 1e-3f);
     QVERIFY(canvas->has_selection());
     QVERIFY(std::abs(canvas->selection_rect().x() - before.x() - 12 * canvas->zoom()) < 0.5);
-    fixture->window.grabWindow();
+    grab(*fixture);
     QCOMPARE(empty_geometry_nodes(canvas), 0);
     fixture->store.undo();
     QCOMPARE(fixture->store.document().pages[0].strokes.size(), 2u);
@@ -817,10 +965,8 @@ void CanvasTests::canvas_fill_renders_pixels()
     auto fixture = make_fixture(std::move(document));
     QVERIFY(fixture);
     InkCanvas* canvas = fixture->canvas;
-    const QImage image = settled_grab(&fixture->window);
+    const QImage image = grab(*fixture);
     QCOMPARE(empty_geometry_nodes(canvas), 0);
-    if (fixture->window.rendererInterface()->graphicsApi() == QSGRendererInterface::Software)
-        QSKIP("ink pixels need a hardware scene graph backend; run with QT_QPA_PLATFORM=wayland");
     const auto device_pixel = [&](QPointF page_point) {
         return (QPointF(item_point(canvas, 0, page_point)) * image.devicePixelRatio()).toPoint();
     };
@@ -867,16 +1013,236 @@ void CanvasTests::benchmark_page_render()
     timer.start();
     auto fixture = make_fixture(std::move(document));
     QVERIFY(fixture);
-    fixture->window.grabWindow();
+    grab(*fixture);
     const double first_ms = timer.nsecsElapsed() / 1e6;
     timer.restart();
     fixture->store.add_stroke_inplace(0, wavy_stroke(0, 80, QPointF(200, 400)));
-    fixture->window.grabWindow();
+    grab(*fixture);
     const double add_ms = timer.nsecsElapsed() / 1e6;
     timer.restart();
-    fixture->window.grabWindow();
+    grab(*fixture);
     const double idle_ms = timer.nsecsElapsed() / 1e6;
     qInfo("offscreen frame with 2000 strokes: first build %.1f ms, after add_stroke %.1f ms, unchanged %.1f ms",
         first_ms, add_ms, idle_ms);
     QCOMPARE(fixture->store.document().pages[0].strokes.size(), 2001u);
+}
+
+void CanvasTests::canvas_tap_selects_stroke()
+{
+    Document document = blank_document(1);
+    document.pages[0].strokes = {wavy_stroke(1, 30, QPointF(100, 100)), wavy_stroke(2, 30, QPointF(100, 300))};
+    document.next_stroke_id = 3;
+    auto fixture = make_fixture(std::move(document));
+    QVERIFY(fixture);
+    InkCanvas* canvas = fixture->canvas;
+    canvas->set_tool(static_cast<int>(Tool::Lasso));
+    const InkPoint on_second = fixture->store.document().pages[0].strokes[1].points[12];
+    tap_mouse(&fixture->window, item_of(canvas, QPointF(on_second.x, on_second.y + 2)));
+    QVERIFY(canvas->has_selection());
+    saved(grab(*fixture), QStringLiteral("tap_selected_stroke"));
+    tap_mouse(&fixture->window, item_of(canvas, QPointF(400, 600)));
+    QVERIFY(!canvas->has_selection());
+    const QPointingDevice pen("pen", 9003, QInputDevice::DeviceType::Stylus, QPointingDevice::PointerType::Pen,
+        QInputDevice::Capability::Position | QInputDevice::Capability::Pressure, 1, 2);
+    const InkPoint on_first = fixture->store.document().pages[0].strokes[0].points[8];
+    const QPoint pen_point = item_of(canvas, QPointF(on_first.x, on_first.y));
+    tablet_drag(&fixture->window, &pen, {pen_point, pen_point + QPoint(1, 0)}, 0.5);
+    QVERIFY(canvas->has_selection());
+    canvas->deleteSelection();
+    QCOMPARE(fixture->store.document().pages[0].strokes.size(), 1u);
+    QCOMPARE(fixture->store.document().pages[0].strokes[0].id, 2u);
+}
+
+void CanvasTests::canvas_rectangle_handle_keeps_rectangle()
+{
+    const std::vector<QPointF> corners = {QPointF(150, 150), QPointF(300, 150), QPointF(300, 250), QPointF(150, 250)};
+    auto fixture = make_fixture(shape_document({shape_stroke(1, ShapeKind::Rectangle, corners)}));
+    QVERIFY(fixture);
+    InkCanvas* canvas = fixture->canvas;
+    canvas->set_tool(static_cast<int>(Tool::Lasso));
+    tap_mouse(&fixture->window, item_of(canvas, QPointF(225, 151)));
+    QVERIFY(canvas->has_selection());
+    const QImage selected = saved(grab(*fixture), QStringLiteral("rectangle_handles"));
+    const ShapeGeometry before = *stroke_with_id(fixture->store, 1).shape;
+    const QPointF handle = nearest_to(shape_handles(before), QPointF(300, 250));
+    const QColor accent = canvas->accent_color();
+    const QColor drawn = selected.pixelColor(item_of(canvas, handle));
+    QVERIFY2(std::abs(drawn.red() - accent.red()) + std::abs(drawn.green() - accent.green()) + std::abs(drawn.blue() - accent.blue()) < 30,
+        qPrintable(drawn.name()));
+    const QPoint start = item_of(canvas, handle);
+    const QPoint end = start + QPoint(40, 30);
+    QTest::mousePress(&fixture->window, Qt::LeftButton, Qt::NoModifier, start);
+    for (const QPoint& point : straight_path(start, end, 6))
+        QTest::mouseMove(&fixture->window, point);
+    QCOMPARE(fixture->store.document().pages[0].strokes.size(), 1u);
+    saved(grab(*fixture), QStringLiteral("rectangle_handle_drag_preview"));
+    QTest::mouseRelease(&fixture->window, Qt::LeftButton, Qt::NoModifier, end);
+    const Stroke& after = stroke_with_id(fixture->store, 1);
+    QVERIFY(after.shape);
+    QVERIFY(is_rectangle(*after.shape));
+    const QPointF target = canvas->item_to_page(0, QPointF(end) - QPointF(start) + QPointF(item_of(canvas, handle)))
+        + handle - canvas->item_to_page(0, QPointF(item_of(canvas, handle)));
+    QVERIFY(QLineF(nearest_to(after.shape->anchors, target), target).length() < 1.0);
+    QVERIFY(nearest_to(after.shape->anchors, QPointF(150, 150)) == QPointF(150, 150));
+    QCOMPARE(after.points.size(), shape_points(*after.shape, 0.8f).size());
+    QCOMPARE(fixture->store.document().pages[0].strokes.size(), 1u);
+    QVERIFY(canvas->has_selection());
+    fixture->store.undo();
+    QVERIFY(stroke_with_id(fixture->store, 1).shape->anchors == before.anchors);
+    QVERIFY(!fixture->store.can_undo());
+}
+
+void CanvasTests::canvas_ellipse_handle_resizes()
+{
+    auto fixture = make_fixture(shape_document(
+        {shape_stroke(1, ShapeKind::Ellipse, {QPointF(250, 300), QPointF(330, 300), QPointF(250, 350)})}));
+    QVERIFY(fixture);
+    InkCanvas* canvas = fixture->canvas;
+    canvas->set_tool(static_cast<int>(Tool::Lasso));
+    tap_mouse(&fixture->window, item_of(canvas, QPointF(331, 300)));
+    QVERIFY(canvas->has_selection());
+    saved(grab(*fixture), QStringLiteral("ellipse_handles"));
+    const QRectF before = stroke_bounds(stroke_with_id(fixture->store, 1));
+    const QPointF handle = nearest_to(shape_handles(*stroke_with_id(fixture->store, 1).shape), QPointF(400, 300));
+    const QPoint start = item_of(canvas, handle);
+    drag_mouse(&fixture->window, straight_path(start, start + QPoint(40, 0), 5));
+    const Stroke& after = stroke_with_id(fixture->store, 1);
+    QVERIFY(after.shape);
+    QCOMPARE(after.shape->kind, ShapeKind::Ellipse);
+    const QRectF resized = stroke_bounds(after);
+    QVERIFY2(resized.width() > before.width() + 20 / canvas->zoom() - 1, qPrintable(QString::number(resized.width())));
+    QVERIFY(std::abs(resized.height() - before.height()) < 2.0);
+    fixture->store.undo();
+    QVERIFY(std::abs(stroke_bounds(stroke_with_id(fixture->store, 1)).width() - before.width()) < 1e-3);
+    QVERIFY(!fixture->store.can_undo());
+}
+
+void CanvasTests::canvas_line_endpoint_drag()
+{
+    auto fixture = make_fixture(shape_document({shape_stroke(1, ShapeKind::Line, {QPointF(100, 500), QPointF(300, 520)})}));
+    QVERIFY(fixture);
+    InkCanvas* canvas = fixture->canvas;
+    canvas->set_tool(static_cast<int>(Tool::Lasso));
+    tap_mouse(&fixture->window, item_of(canvas, QPointF(200, 510)));
+    QVERIFY(canvas->has_selection());
+    const QPointF handle = nearest_to(shape_handles(*stroke_with_id(fixture->store, 1).shape), QPointF(300, 520));
+    QVERIFY(QLineF(handle, QPointF(300, 520)).length() < 1.0);
+    const QPoint start = item_of(canvas, handle);
+    const QPoint end = start + QPoint(30, -40);
+    drag_mouse(&fixture->window, straight_path(start, end, 5));
+    const Stroke& after = stroke_with_id(fixture->store, 1);
+    QVERIFY(after.shape);
+    QCOMPARE(after.shape->kind, ShapeKind::Line);
+    const QPointF target = QPointF(300, 520) + (canvas->item_to_page(0, QPointF(end)) - canvas->item_to_page(0, QPointF(start)));
+    QVERIFY(QLineF(nearest_to(after.shape->anchors, target), target).length() < 0.5);
+    QVERIFY(QLineF(nearest_to(after.shape->anchors, QPointF(100, 500)), QPointF(100, 500)).length() < 1e-3);
+    QVERIFY(QLineF(QPointF(after.points.back().x, after.points.back().y), target).length() < 0.5
+        || QLineF(QPointF(after.points.front().x, after.points.front().y), target).length() < 0.5);
+    fixture->store.undo();
+    QVERIFY(!fixture->store.can_undo());
+}
+
+void CanvasTests::canvas_corner_handles_scale_selection()
+{
+    Document document = blank_document(1);
+    document.pages[0].strokes = {wavy_stroke(1, 30, QPointF(100, 100)), wavy_stroke(2, 30, QPointF(100, 200))};
+    document.next_stroke_id = 3;
+    auto fixture = make_fixture(std::move(document));
+    QVERIFY(fixture);
+    InkCanvas* canvas = fixture->canvas;
+    canvas->set_tool(static_cast<int>(Tool::Lasso));
+    canvas->set_lasso_mode(1);
+    drag_mouse(&fixture->window, {item_of(canvas, QPointF(80, 80)), item_of(canvas, QPointF(160, 230))});
+    QVERIFY(canvas->has_selection());
+    saved(grab(*fixture), QStringLiteral("selection_corner_handles"));
+    const auto bounds_now = [&] { return selection_bounds(fixture->store.document().pages[0].strokes, {1, 2}); };
+    const QRectF before = bounds_now();
+    const double pad = 4.0 / canvas->zoom();
+    const QPoint corner = item_of(canvas, before.bottomRight() + QPointF(pad, pad));
+    drag_mouse(&fixture->window, straight_path(corner, corner + QPoint(60, 0), 6));
+    const QRectF scaled = bounds_now();
+    QVERIFY2(QLineF(scaled.topLeft(), before.topLeft()).length() < 2.0,
+        qPrintable(QString("%1,%2 vs %3,%4").arg(scaled.x()).arg(scaled.y()).arg(before.x()).arg(before.y())));
+    QVERIFY2(std::abs(scaled.width() - before.width() - 60 / canvas->zoom()) < 3.0, qPrintable(QString::number(scaled.width())));
+    QVERIFY(std::abs(scaled.height() - before.height()) < 2.0);
+    QCOMPARE(fixture->store.document().pages[0].strokes.size(), 2u);
+    QVERIFY(canvas->has_selection());
+    fixture->store.undo();
+    QVERIFY(QLineF(bounds_now().bottomRight(), before.bottomRight()).length() < 1e-3);
+    fixture->store.redo();
+    const QPointingDevice pen("pen", 9004, QInputDevice::DeviceType::Stylus, QPointingDevice::PointerType::Pen,
+        QInputDevice::Capability::Position | QInputDevice::Capability::Pressure, 1, 2);
+    const QRectF wide = bounds_now();
+    const QPoint pen_corner = item_of(canvas, wide.bottomRight() + QPointF(pad, pad));
+    tablet_drag(&fixture->window, &pen, straight_path(pen_corner, pen_corner + QPoint(40, 0), 4), 0.6);
+    const QRectF uniform = bounds_now();
+    QCOMPARE(fixture->store.document().pages[0].strokes.size(), 2u);
+    QVERIFY(uniform.width() > wide.width() + 20);
+    QVERIFY2(std::abs(uniform.width() / uniform.height() - wide.width() / wide.height()) < 0.02 * wide.width() / wide.height(),
+        qPrintable(QString("%1 vs %2").arg(uniform.width() / uniform.height()).arg(wide.width() / wide.height())));
+    QCOMPARE(empty_geometry_nodes(canvas), 0);
+}
+
+void CanvasTests::canvas_held_line_snaps_to_rectangle_corner()
+{
+    const std::vector<QPointF> corners = {QPointF(150, 150), QPointF(300, 150), QPointF(300, 250), QPointF(150, 250)};
+    auto fixture = make_fixture(shape_document({shape_stroke(1, ShapeKind::Rectangle, corners)}));
+    QVERIFY(fixture);
+    InkCanvas* canvas = fixture->canvas;
+    drag_mouse_and_hold(&fixture->window, straight_path(item_of(canvas, QPointF(304, 254)), item_of(canvas, QPointF(450, 400)), 20), 600);
+    const auto& strokes = fixture->store.document().pages[0].strokes;
+    QCOMPARE(strokes.size(), 2u);
+    QVERIFY(strokes[1].shape);
+    QCOMPARE(strokes[1].shape->kind, ShapeKind::Line);
+    QVERIFY(QLineF(nearest_to(strokes[1].shape->anchors, QPointF(300, 250)), QPointF(300, 250)).length() < 1e-3);
+    QVERIFY(QLineF(nearest_to(strokes[1].shape->anchors, QPointF(450, 400)), QPointF(450, 400)).length() < 5.0);
+    saved(grab(*fixture), QStringLiteral("snapped_line"));
+}
+
+void CanvasTests::canvas_scribble_fills_drawn_circle()
+{
+    auto fixture = make_fixture(blank_document(1));
+    QVERIFY(fixture);
+    InkCanvas* canvas = fixture->canvas;
+    canvas->set_pen_width(2);
+    drag_mouse_and_hold(&fixture->window, item_path(canvas, circle_path_points(QPointF(250, 300), 80, 48)), 600);
+    const auto& strokes = fixture->store.document().pages[0].strokes;
+    QCOMPARE(strokes.size(), 1u);
+    QVERIFY(strokes[0].shape);
+    QCOMPARE(strokes[0].shape->kind, ShapeKind::Ellipse);
+    QCOMPARE(strokes[0].kind, StrokeKind::Pen);
+    canvas->set_color(QColor(0x1f, 0x5f, 0xd6));
+    std::vector<QPoint> scribble;
+    for (int pass = 0; pass < 10; ++pass) {
+        const QPointF from(pass % 2 == 0 ? 210 : 290, 270 + pass * 6);
+        const QPointF to(pass % 2 == 0 ? 290 : 210, 276 + pass * 6);
+        for (int i = 0; i < 8; ++i)
+            scribble.push_back(item_of(canvas, from + (to - from) * (i / 8.0)));
+    }
+    QTest::mousePress(&fixture->window, Qt::LeftButton, Qt::NoModifier, scribble.front());
+    for (std::size_t i = 1; i < scribble.size(); ++i)
+        QTest::mouseMove(&fixture->window, scribble[i]);
+    QTest::qWait(600);
+    const QImage held = saved(grab(*fixture), QStringLiteral("scribble_fill_flash"));
+    QCOMPARE(empty_geometry_nodes(canvas), 0);
+    QTest::mouseRelease(&fixture->window, Qt::LeftButton, Qt::NoModifier, scribble.back());
+    QCOMPARE(strokes.size(), 2u);
+    QCOMPARE(strokes[0].id, 1u);
+    QCOMPARE(strokes[1].kind, StrokeKind::Fill);
+    QCOMPARE(strokes[1].argb & 0x00ffffffU, 0x1f5fd6U);
+    QVERIFY2(polygon_area(strokes[1].points) > 0.8 * 3.14159 * 78 * 78, qPrintable(QString::number(polygon_area(strokes[1].points))));
+    QVERIFY(polygon_area(strokes[1].points) < 3.14159 * 82 * 82);
+    const QImage image = saved(grab(*fixture), QStringLiteral("scribble_fill"));
+    const QColor center = image.pixelColor(item_of(canvas, QPointF(250, 300)));
+    QVERIFY2(center.blue() > 180 && center.red() < 80, qPrintable(center.name()));
+    const QColor near_edge = image.pixelColor(item_of(canvas, QPointF(250, 300 - 70)));
+    QVERIFY2(near_edge.blue() > 180 && near_edge.red() < 80, qPrintable(near_edge.name()));
+    QVERIFY(qGray(image.pixel(item_of(canvas, QPointF(250, 300 - 95)))) > 240);
+    int darkest = 255;
+    for (int y = item_of(canvas, QPointF(250, 372)).y(); y <= item_of(canvas, QPointF(250, 388)).y(); ++y)
+        darkest = std::min(darkest, qGray(image.pixel(item_of(canvas, QPointF(250, 380)).x(), y)));
+    QVERIFY2(darkest < 120, qPrintable(QString::number(darkest)));
+    QVERIFY(held.size() == image.size());
+    fixture->store.undo();
+    QCOMPARE(fixture->store.document().pages[0].strokes.size(), 1u);
 }

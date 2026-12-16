@@ -48,6 +48,15 @@ constexpr double hold_slop_px = 3.0;
 constexpr double duplicate_offset_pt = 12.0;
 constexpr double selection_pad_px = 4.0;
 constexpr unsigned pen_fill_alpha = 0xf2;
+constexpr double shape_snap_px = 10.0;
+constexpr double tap_slop_px = 4.0;
+constexpr double tap_radius_px = 6.0;
+constexpr double handle_radius_px = 4.0;
+constexpr double handle_ring_px = 5.5;
+constexpr double handle_halo_px = 6.5;
+constexpr double handle_hit_px = 14.0;
+constexpr double min_scale = 0.05;
+constexpr int handle_segments = 20;
 constexpr const char* vertex_shader = ":/qt-project.org/scenegraph/shaders_ng/vertexcolor.vert.qsb";
 constexpr const char* fragment_shader = ":/qt-project.org/scenegraph/shaders_ng/vertexcolor.frag.qsb";
 
@@ -540,6 +549,116 @@ std::vector<QPointF> lasso_outline(const LassoGesture& lasso)
     return rect_corners(QRectF(lasso.points.front(), lasso.points.back()).normalized());
 }
 
+std::vector<ColoredVertex> with_disc(std::vector<ColoredVertex> target, QPointF center, double radius, Rgba rgba)
+{
+    const auto point_at = [&](int step) {
+        const double angle = 2.0 * M_PI * step / handle_segments;
+        return InkVertex {static_cast<float>(center.x() + radius * std::cos(angle)),
+            static_cast<float>(center.y() + radius * std::sin(angle))};
+    };
+    const InkVertex middle {static_cast<float>(center.x()), static_cast<float>(center.y())};
+    for (int i = 0; i < handle_segments; ++i) {
+        target.push_back(colored(middle, rgba));
+        target.push_back(colored(point_at(i), rgba));
+        target.push_back(colored(point_at(i + 1), rgba));
+    }
+    return target;
+}
+
+std::vector<ColoredVertex> handle_vertices(const std::vector<Handle>& handles, double zoom, const QColor& accent)
+{
+    const Rgba halo {0, 0, 0, 70};
+    const Rgba ring {255, 255, 255, 255};
+    const Rgba core = pen_rgba(accent.rgba() | 0xff000000U);
+    std::vector<ColoredVertex> vertices;
+    for (const Handle& handle : handles) {
+        vertices = with_disc(std::move(vertices), handle.page_point, handle_halo_px / zoom, halo);
+        vertices = with_disc(std::move(vertices), handle.page_point, handle_ring_px / zoom, ring);
+        vertices = with_disc(std::move(vertices), handle.page_point, handle_radius_px / zoom, core);
+    }
+    return vertices;
+}
+
+std::vector<Handle> handles_for(const std::vector<Stroke>& shown, const QRectF& padded_bounds)
+{
+    std::vector<Handle> handles;
+    if (shown.size() == 1 && shown.front().shape) {
+        const std::vector<QPointF> points = shape_handles(*shown.front().shape);
+        for (std::size_t i = 0; i < points.size(); ++i)
+            handles.push_back({HandleKind::Shape, static_cast<int>(i), points[i]});
+        return handles;
+    }
+    if (shown.empty())
+        return handles;
+    const std::vector<QPointF> corners = rect_corners(padded_bounds);
+    for (std::size_t i = 0; i < corners.size(); ++i)
+        handles.push_back({HandleKind::Corner, static_cast<int>(i), corners[i]});
+    return handles;
+}
+
+double axis_scale(double anchor, double from, double to)
+{
+    const double span = from - anchor;
+    if (std::abs(span) < 1e-6)
+        return std::nan("");
+    return (to - anchor) / span;
+}
+
+std::pair<double, double> resolved_scales(double scale_x, double scale_y, bool keep_aspect)
+{
+    const bool has_x = std::isfinite(scale_x);
+    const bool has_y = std::isfinite(scale_y);
+    const double x = has_x ? std::max(scale_x, min_scale) : 1.0;
+    const double y = has_y ? std::max(scale_y, min_scale) : 1.0;
+    if (!keep_aspect)
+        return {x, y};
+    const double uniform = has_x && has_y ? std::max(x, y) : (has_x ? x : y);
+    return {uniform, uniform};
+}
+
+QTransform corner_transform(const QRectF& bounds, int corner, QPointF target, bool keep_aspect)
+{
+    const std::vector<QPointF> corners = rect_corners(bounds);
+    const QPointF anchor = corners[static_cast<std::size_t>((corner + 2) % 4)];
+    const QPointF from = corners[static_cast<std::size_t>(corner)];
+    const auto [scale_x, scale_y] = resolved_scales(axis_scale(anchor.x(), from.x(), target.x()),
+        axis_scale(anchor.y(), from.y(), target.y()), keep_aspect);
+    QTransform transform;
+    transform.translate(anchor.x(), anchor.y());
+    transform.scale(scale_x, scale_y);
+    transform.translate(-anchor.x(), -anchor.y());
+    return transform;
+}
+
+std::vector<Stroke> transformed(std::vector<Stroke> strokes, const QTransform& transform)
+{
+    for (Stroke& stroke : strokes)
+        stroke = transform_stroke(std::move(stroke), transform);
+    return strokes;
+}
+
+Stroke reshaped(Stroke stroke, int anchor_index, QPointF target)
+{
+    const float pressure = mean_pressure(stroke.points);
+    stroke.shape = move_shape_anchor(*stroke.shape, anchor_index, target);
+    stroke.points = shape_points(*stroke.shape, pressure);
+    return stroke;
+}
+
+std::optional<std::uint64_t> stroke_at(const std::vector<Stroke>& strokes, QPointF point, double radius)
+{
+    for (const bool fills : {false, true})
+        for (auto stroke = strokes.rbegin(); stroke != strokes.rend(); ++stroke)
+            if ((stroke->kind == StrokeKind::Fill) == fills && stroke_hit_by_segment(*stroke, point, point, radius))
+                return stroke->id;
+    return std::nullopt;
+}
+
+bool contains_id(const std::vector<std::uint64_t>& ids, std::uint64_t id)
+{
+    return std::find(ids.begin(), ids.end(), id) != ids.end();
+}
+
 double percentile(std::vector<double> values, double fraction)
 {
     if (values.empty())
@@ -574,6 +693,7 @@ public:
         selection_fill = appended_isolated(selection_shift, colored_node(StrokeKind::Fill));
         selection_pen = appended_isolated(selection_shift, colored_node(StrokeKind::Pen));
         selection_frame = appended_isolated(selection_shift, line_node({}, Qt::blue));
+        selection_handles = appended_isolated(selection_shift, colored_node(StrokeKind::Pen));
         lasso = appended_isolated(overlay, line_node({}, Qt::blue));
     }
 
@@ -584,6 +704,7 @@ public:
     QSGGeometryNode* selection_fill = nullptr;
     QSGGeometryNode* selection_pen = nullptr;
     QSGGeometryNode* selection_frame = nullptr;
+    QSGGeometryNode* selection_handles = nullptr;
     QSGGeometryNode* lasso = nullptr;
     std::map<int, PageNodes> pages;
     int live_page = -1;
@@ -818,6 +939,7 @@ void InkCanvas::duplicateSelection()
 
 void InkCanvas::clearSelection()
 {
+    m_handle = {};
     set_selection_inplace({});
 }
 
@@ -913,6 +1035,7 @@ bool InkCanvas::handle_tablet(QTabletEvent* event)
             return false;
         const bool eraser = event->pointerType() == QPointingDevice::PointerType::Eraser;
         m_tablet_drawing = true;
+        m_modifiers = event->modifiers();
         mark_input_inplace(static_cast<qint64>(event->timestamp()));
         pointer_press_inplace(item_point, pressure, eraser ? PointerRole::Erase : PointerRole::Draw);
         event->accept();
@@ -921,6 +1044,7 @@ bool InkCanvas::handle_tablet(QTabletEvent* event)
     if (!m_tablet_drawing)
         return false;
     mark_input_inplace(static_cast<qint64>(event->timestamp()));
+    m_modifiers = event->modifiers();
     if (event->type() == QEvent::TabletMove) {
         pointer_move_inplace(item_point, pressure);
         event->accept();
@@ -951,6 +1075,7 @@ void InkCanvas::mousePressEvent(QMouseEvent* event)
         return;
     }
     m_mouse_drawing = true;
+    m_modifiers = event->modifiers();
     mark_input_inplace(static_cast<qint64>(event->timestamp()));
     pointer_press_inplace(event->position(), 1.0f, PointerRole::Draw);
     event->accept();
@@ -963,6 +1088,7 @@ void InkCanvas::mouseMoveEvent(QMouseEvent* event)
         return;
     }
     mark_input_inplace(static_cast<qint64>(event->timestamp()));
+    m_modifiers = event->modifiers();
     pointer_move_inplace(event->position(), 1.0f);
     event->accept();
 }
@@ -1012,7 +1138,7 @@ void InkCanvas::mark_input_inplace(qint64 event_ms)
 
 bool InkCanvas::pointer_active() const
 {
-    return m_live.active || m_erase.active || m_lasso.active || m_selection.dragging;
+    return m_live.active || m_erase.active || m_lasso.active || m_selection.dragging || m_handle.active;
 }
 
 void InkCanvas::pointer_press_inplace(QPointF item_point, float pressure, PointerRole role)
@@ -1023,6 +1149,10 @@ void InkCanvas::pointer_press_inplace(QPointF item_point, float pressure, Pointe
     const int page = page_for_point(item_point);
     if (role == PointerRole::Erase || m_tool == Tool::Eraser) {
         erase_begin_inplace(page, page >= 0 ? item_to_page(page, item_point) : QPointF());
+        return;
+    }
+    if (const std::optional<Handle> handle = handle_at(item_point)) {
+        handle_begin_inplace(*handle, item_to_page(m_selection.page, item_point));
         return;
     }
     if (page < 0)
@@ -1054,6 +1184,8 @@ void InkCanvas::pointer_move_inplace(QPointF item_point, float pressure)
         lasso_extend_inplace(item_to_page(m_lasso.page, item_point));
     if (m_selection.dragging)
         drag_extend_inplace(item_to_page(m_selection.page, item_point));
+    if (m_handle.active)
+        handle_extend_inplace(item_to_page(m_selection.page, item_point));
 }
 
 void InkCanvas::pointer_release_inplace()
@@ -1066,6 +1198,8 @@ void InkCanvas::pointer_release_inplace()
         lasso_commit_inplace();
     if (m_selection.dragging)
         drag_commit_inplace();
+    if (m_handle.active)
+        handle_commit_inplace();
 }
 
 void InkCanvas::stroke_begin_inplace(int page, QPointF page_point, float pressure)
@@ -1131,26 +1265,28 @@ void InkCanvas::hold_track_inplace(QPointF item_point)
 
 void InkCanvas::hold_elapsed_inplace()
 {
-    if (!m_live.active || m_live.mode != LiveMode::Ink || m_live.stroke.points.size() < 3)
+    if (!m_live.active || m_live.mode != LiveMode::Ink || m_live.stroke.points.size() < 3 || !m_store)
         return;
     const std::vector<InkPoint>& points = m_live.stroke.points;
-    if (const std::optional<RecognizedShape> shape = recognize_shape(points)) {
-        Stroke stroke = m_live.stroke;
-        stroke.points = with_pressure(shape->points, mean_pressure(points));
-        snap_live_inplace(LiveMode::Shape, std::move(stroke));
+    const std::vector<Stroke>& strokes = m_store->document().pages[static_cast<std::size_t>(m_live.page)].strokes;
+    if (is_scribble(points)) {
+        std::optional<std::vector<InkPoint>> region = scribble_fill_region(strokes, points);
+        if (!region)
+            return;
+        Stroke fill = m_live.stroke;
+        fill.kind = StrokeKind::Fill;
+        fill.argb = fill_argb(m_color, m_live.stroke.kind == StrokeKind::Highlighter);
+        fill.points = with_pressure(std::move(*region), 1.0f);
+        snap_live_inplace(LiveMode::Fill, std::move(fill));
         return;
     }
-    if (!m_store || !is_scribble(points))
+    const std::optional<RecognizedShape> shape = recognize_shape(points);
+    if (!shape)
         return;
-    const std::vector<Stroke>& strokes = m_store->document().pages[static_cast<std::size_t>(m_live.page)].strokes;
-    std::optional<std::vector<InkPoint>> region = scribble_fill_region(strokes, points);
-    if (!region)
-        return;
-    Stroke fill = m_live.stroke;
-    fill.kind = StrokeKind::Fill;
-    fill.argb = fill_argb(m_color, m_live.stroke.kind == StrokeKind::Highlighter);
-    fill.points = with_pressure(std::move(*region), 1.0f);
-    snap_live_inplace(LiveMode::Fill, std::move(fill));
+    Stroke stroke = m_live.stroke;
+    stroke.shape = snap_shape_to_strokes(shape->geometry, strokes, static_cast<float>(shape_snap_px / m_zoom));
+    stroke.points = shape_points(*stroke.shape, mean_pressure(points));
+    snap_live_inplace(LiveMode::Shape, std::move(stroke));
 }
 
 void InkCanvas::snap_live_inplace(LiveMode mode, Stroke stroke)
@@ -1240,6 +1376,7 @@ void InkCanvas::lasso_begin_inplace(int page, QPointF page_point)
 
 void InkCanvas::lasso_extend_inplace(QPointF page_point)
 {
+    m_lasso.reach = std::max(m_lasso.reach, distance(page_point, m_lasso.points.front()));
     if (m_lasso.mode == LassoMode::Rectangle) {
         m_lasso.points = {m_lasso.points.front(), page_point};
         ++m_overlay_generation;
@@ -1257,6 +1394,10 @@ void InkCanvas::lasso_commit_inplace()
     m_lasso = {};
     ++m_overlay_generation;
     update();
+    if (lasso.reach * m_zoom <= tap_slop_px) {
+        tap_select_inplace(lasso.page, lasso.points.front(), false);
+        return;
+    }
     const std::size_t needed = lasso.mode == LassoMode::Rectangle ? 2 : 3;
     if (!m_store || lasso.points.size() < needed)
         return;
@@ -1285,11 +1426,125 @@ void InkCanvas::drag_commit_inplace()
     const QPointF offset = m_selection.offset;
     m_selection.dragging = false;
     m_selection.offset = QPointF();
-    m_selection.bounds.translate(offset);
     ++m_overlay_generation;
     update();
-    if (m_store && !offset.isNull())
+    if (distance(offset, QPointF()) * m_zoom <= tap_slop_px) {
+        refresh_selection_rect_inplace();
+        tap_select_inplace(m_selection.page, m_selection.drag_start, true);
+        return;
+    }
+    m_selection.bounds.translate(offset);
+    if (m_store)
         m_store->move_strokes_inplace(m_selection.page, m_selection.ids, offset);
+    refresh_selection_rect_inplace();
+}
+
+void InkCanvas::tap_select_inplace(int page, QPointF page_point, bool keep_when_missed)
+{
+    if (!m_store || page < 0)
+        return;
+    const std::vector<Stroke>& strokes = m_store->document().pages[static_cast<std::size_t>(page)].strokes;
+    const std::optional<std::uint64_t> hit = stroke_at(strokes, page_point, tap_radius_px / m_zoom);
+    if (!hit) {
+        if (!keep_when_missed)
+            clearSelection();
+        return;
+    }
+    if (keep_when_missed && contains_id(m_selection.ids, *hit))
+        return;
+    Selection selection;
+    selection.page = page;
+    selection.ids = {*hit};
+    selection.bounds = selection_bounds(strokes, selection.ids);
+    set_selection_inplace(selection);
+}
+
+std::vector<Stroke> InkCanvas::shown_selection() const
+{
+    if (m_handle.active)
+        return m_handle.preview;
+    std::vector<Stroke> shown;
+    if (!m_store || m_selection.page < 0)
+        return shown;
+    const std::vector<Stroke>& strokes = m_store->document().pages[static_cast<std::size_t>(m_selection.page)].strokes;
+    for (const int index : selected_indices(strokes, m_selection.ids))
+        shown.push_back(strokes[static_cast<std::size_t>(index)]);
+    return shown;
+}
+
+QRectF InkCanvas::shown_bounds() const
+{
+    return m_handle.active ? selection_bounds(m_handle.preview, m_selection.ids) : m_selection.bounds;
+}
+
+std::vector<Handle> InkCanvas::selection_handles() const
+{
+    const std::vector<Stroke> shown = shown_selection();
+    const double pad = selection_pad_px / m_zoom;
+    return handles_for(shown, shown_bounds().adjusted(-pad, -pad, pad, pad));
+}
+
+std::optional<Handle> InkCanvas::handle_at(QPointF item_point) const
+{
+    const int page = m_selection.page;
+    if (m_tool != Tool::Lasso || m_role != PointerRole::Draw || page < 0 || page >= static_cast<int>(m_layout.rects.size()))
+        return std::nullopt;
+    std::optional<Handle> nearest;
+    double best = handle_hit_px;
+    for (const Handle& handle : selection_handles()) {
+        const QPointF handle_item = page_to_content(m_layout, page, m_zoom, handle.page_point) - m_origin;
+        const double gap = distance(handle_item, item_point);
+        if (gap > best)
+            continue;
+        best = gap;
+        nearest = handle;
+    }
+    return nearest;
+}
+
+void InkCanvas::handle_begin_inplace(const Handle& handle, QPointF page_point)
+{
+    if (!m_store)
+        return;
+    HandleDrag drag;
+    drag.active = true;
+    drag.handle = handle;
+    drag.press_point = page_point;
+    drag.keep_aspect = m_tablet_drawing;
+    drag.originals = shown_selection();
+    drag.preview = drag.originals;
+    drag.start_bounds = m_selection.bounds;
+    m_handle = std::move(drag);
+}
+
+void InkCanvas::handle_extend_inplace(QPointF page_point)
+{
+    const QPointF delta = page_point - m_handle.press_point;
+    m_handle.moved = m_handle.moved || !delta.isNull();
+    if (m_handle.handle.kind == HandleKind::Shape && m_handle.originals.size() == 1) {
+        m_handle.preview = {reshaped(m_handle.originals.front(), m_handle.handle.index, m_handle.handle.page_point + delta)};
+    } else {
+        const int corner = m_handle.handle.index;
+        const QPointF target = rect_corners(m_handle.start_bounds)[static_cast<std::size_t>(corner)] + delta;
+        const bool keep_aspect = m_handle.keep_aspect || m_modifiers.testFlag(Qt::ShiftModifier);
+        m_handle.transform = corner_transform(m_handle.start_bounds, corner, target, keep_aspect);
+        m_handle.preview = transformed(m_handle.originals, m_handle.transform);
+    }
+    ++m_overlay_generation;
+    refresh_selection_rect_inplace();
+    update();
+}
+
+void InkCanvas::handle_commit_inplace()
+{
+    const HandleDrag drag = std::move(m_handle);
+    m_handle = {};
+    ++m_overlay_generation;
+    update();
+    if (m_store && drag.moved && drag.handle.kind == HandleKind::Shape)
+        m_store->replace_strokes_inplace(m_selection.page, drag.preview);
+    if (m_store && drag.moved && drag.handle.kind == HandleKind::Corner)
+        m_store->transform_strokes_inplace(m_selection.page, m_selection.ids, drag.transform);
     refresh_selection_rect_inplace();
 }
 
@@ -1313,10 +1568,11 @@ QRectF InkCanvas::selection_item_rect() const
     const int page = m_selection.page;
     if (page < 0 || page >= static_cast<int>(m_layout.rects.size()))
         return {};
-    const QRectF bounds = m_selection.bounds.translated(m_selection.offset);
+    const QRectF bounds = shown_bounds().translated(m_selection.offset);
     const QPointF top_left = page_to_content(m_layout, page, m_zoom, bounds.topLeft()) - m_origin;
     return QRectF(top_left, bounds.size() * m_zoom)
-        .adjusted(-selection_pad_px, -selection_pad_px, selection_pad_px, selection_pad_px);
+        .adjusted(-selection_pad_px - handle_halo_px, -selection_pad_px - handle_halo_px, selection_pad_px + handle_halo_px,
+            selection_pad_px + handle_halo_px);
 }
 
 void InkCanvas::refresh_selection_rect_inplace()
@@ -1414,6 +1670,7 @@ void InkCanvas::set_view_inplace(double zoom, QPointF content_origin)
     if (zoom_changed) {
         relayout_inplace();
         m_settle_timer.start();
+        ++m_overlay_generation;
     }
     const QSizeF content = m_layout.content_size;
     const QPointF clamped(std::clamp(content_origin.x(), 0.0, std::max(0.0, content.width() - width())),
@@ -1469,7 +1726,7 @@ void InkCanvas::page_changed_inplace(int page)
 {
     m_dirty_pages.insert(page);
     update();
-    if (page != m_selection.page || m_selection.dragging || !m_store)
+    if (page != m_selection.page || m_selection.dragging || m_handle.active || !m_store)
         return;
     const std::vector<Stroke>& strokes = m_store->document().pages[static_cast<std::size_t>(page)].strokes;
     Selection selection = m_selection;
@@ -1717,16 +1974,21 @@ void InkCanvas::sync_overlay_inplace(CanvasNode& root)
     const bool selected = valid && m_selection.page >= 0;
     ChunkVertices vertices;
     std::vector<InkVertex> frame;
+    std::vector<ColoredVertex> handles;
     if (selected) {
-        const std::vector<Stroke>& strokes = m_store->document().pages[static_cast<std::size_t>(page)].strokes;
-        vertices = chunk_vertices(strokes, selected_indices(strokes, m_selection.ids));
-        const double pad = 4.0 / m_zoom;
-        frame = dashed_lines(rect_corners(m_selection.bounds.adjusted(-pad, -pad, pad, pad)), dash, true);
+        const std::vector<Stroke> shown = shown_selection();
+        for (const Stroke& stroke : shown)
+            vertices = with_stroke(std::move(vertices), stroke);
+        const double pad = selection_pad_px / m_zoom;
+        const QRectF padded = shown_bounds().adjusted(-pad, -pad, pad, pad);
+        frame = dashed_lines(rect_corners(padded), dash, true);
+        handles = handle_vertices(handles_for(shown, padded), m_zoom, m_accent);
     }
     set_geometry_inplace(root.selection_highlight, colored_geometry(vertices.highlight));
     set_geometry_inplace(root.selection_fill, colored_geometry(vertices.fill));
     set_geometry_inplace(root.selection_pen, colored_geometry(vertices.pen));
     set_geometry_inplace(root.selection_frame, line_geometry(frame));
+    set_geometry_inplace(root.selection_handles, colored_geometry(handles));
 }
 
 void InkCanvas::sync_latency_inplace()

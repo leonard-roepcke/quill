@@ -9,6 +9,8 @@
 #include <QPointer>
 #include <QQuickItem>
 #include <QTimer>
+#include <QTransform>
+#include <optional>
 #include <map>
 #include <memory>
 #include <set>
@@ -21,6 +23,25 @@ class CanvasNode;
 enum class PointerRole { Draw, Erase };
 enum class LiveMode { Ink, Shape, Fill };
 enum class LassoMode { Freeform, Rectangle };
+enum class HandleKind { Shape, Corner };
+
+struct Handle {
+    HandleKind kind = HandleKind::Corner;
+    int index = 0;
+    QPointF page_point;
+};
+
+struct HandleDrag {
+    bool active = false;
+    Handle handle;
+    QPointF press_point;
+    bool keep_aspect = false;
+    std::vector<Stroke> originals;
+    std::vector<Stroke> preview;
+    QRectF start_bounds;
+    QTransform transform;
+    bool moved = false;
+};
 
 struct LiveStroke {
     bool active = false;
@@ -49,6 +70,7 @@ struct LassoGesture {
     int page = -1;
     LassoMode mode = LassoMode::Freeform;
     std::vector<QPointF> points;
+    double reach = 0;
 };
 
 struct Selection {
@@ -195,6 +217,14 @@ private:
     void lasso_commit_inplace();
     void drag_extend_inplace(QPointF page_point);
     void drag_commit_inplace();
+    void tap_select_inplace(int page, QPointF page_point, bool keep_when_missed);
+    std::vector<Stroke> shown_selection() const;
+    std::vector<Handle> selection_handles() const;
+    std::optional<Handle> handle_at(QPointF item_point) const;
+    QRectF shown_bounds() const;
+    void handle_begin_inplace(const Handle& handle, QPointF page_point);
+    void handle_extend_inplace(QPointF page_point);
+    void handle_commit_inplace();
     void set_selection_inplace(Selection selection);
     QRectF selection_item_rect() const;
     void refresh_selection_rect_inplace();
@@ -241,6 +271,7 @@ private:
     PointerRole m_role = PointerRole::Draw;
     bool m_mouse_drawing = false;
     bool m_tablet_drawing = false;
+    Qt::KeyboardModifiers m_modifiers;
     qint64 m_last_tablet_ms = -100000;
     QElapsedTimer m_clock;
     LiveStroke m_live;
@@ -248,6 +279,7 @@ private:
     LassoGesture m_lasso;
     LassoMode m_lasso_mode = LassoMode::Freeform;
     Selection m_selection;
+    HandleDrag m_handle;
     QRectF m_selection_rect;
     QTimer m_hold_timer;
     QTimer m_flash_timer;
