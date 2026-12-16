@@ -19,6 +19,15 @@
         <file alias="MnSegmented.qml">MnSegmented.qml</file>
         <file alias="Toast.qml">Toast.qml</file>
         <file alias="SelectionBar.qml">SelectionBar.qml</file>
+        <file alias="ColorButton.qml">ColorButton.qml</file>
+        <file alias="ColorPicker.qml">ColorPicker.qml</file>
+        <file alias="MnPopup.qml">MnPopup.qml</file>
+        <file alias="MenuRow.qml">MenuRow.qml</file>
+        <file alias="PageMenuButton.qml">PageMenuButton.qml</file>
+        <file alias="SyncIndicator.qml">SyncIndicator.qml</file>
+        <file alias="SyncSettings.qml">SyncSettings.qml</file>
+        <file alias="OverflowButton.qml">OverflowButton.qml</file>
+        <file alias="FolderBar.qml">FolderBar.qml</file>
         <file alias="fonts/Outfit-Regular.ttf">fonts/Outfit-Regular.ttf</file>
         <file alias="fonts/Outfit-Medium.ttf">fonts/Outfit-Medium.ttf</file>
         <file alias="fonts/Outfit-SemiBold.ttf">fonts/Outfit-SemiBold.ttf</file>

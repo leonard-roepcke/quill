@@ -19,6 +19,7 @@ Rectangle {
         ["Ctrl+0", qsTr("Fit width")],
         ["Ctrl+O", qsTr("Open PDF or notebook")],
         ["Ctrl+N", qsTr("New notebook")],
+        ["Ctrl+Shift+N", qsTr("Insert page after this one")],
         ["Ctrl+E", qsTr("Export PDF")],
         ["?", qsTr("Show or hide shortcuts")],
         ["Q / Ctrl+Q", qsTr("Quit")]

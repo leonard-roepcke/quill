@@ -5,7 +5,7 @@ Item {
     id: editor
     property int tool: 0
     property int lassoMode: 0
-    property var colorIndexes: [0, 0, 0, 0]
+    property int insertTemplate: 1
     property var widthIndexes: [1, 1, 1, 1]
     readonly property var palettes: [
         ["#111111", "#1f5fd6", "#d32f2f", "#2e8b3e", Mn.accent],
@@ -18,9 +18,10 @@ Item {
     readonly property var widths: widthPresets[tool]
     readonly property bool usesColor: swatches.length > 0
     readonly property bool usesWidth: widths.length > 0
-    readonly property int colorIndex: colorIndexes[tool]
+    property var toolColors: [colorMemory.toolColor(0, palettes[0][0]), colorMemory.toolColor(1, palettes[1][0]), "", ""]
+    readonly property int colorIndex: swatches.findIndex(swatch => Qt.colorEqual(swatch, toolColors[tool]))
     readonly property int widthIndex: widthIndexes[tool]
-    readonly property color color: usesColor ? swatches[colorIndex] : "#111111"
+    readonly property color color: usesColor ? toolColors[tool] : "#111111"
     readonly property real penWidth: usesWidth ? widths[widthIndex] : 1
     readonly property int currentPage: canvas.currentPage
     readonly property bool hasSelection: canvas.hasSelection
@@ -28,9 +29,21 @@ Item {
     function selectColor(index) {
         if (!usesColor || index < 0 || index >= swatches.length)
             return
-        const next = colorIndexes.slice()
-        next[tool] = index
-        colorIndexes = next
+        setColor(swatches[index].toString())
+    }
+
+    function setColor(value) {
+        if (!usesColor)
+            return
+        const next = toolColors.slice()
+        next[tool] = value
+        toolColors = next
+        colorMemory.setToolColor(tool, value)
+    }
+
+    function useCustomColor(value) {
+        setColor(value)
+        colorMemory.addRecent(value)
     }
 
     function selectWidth(index) {
@@ -41,9 +54,19 @@ Item {
         widthIndexes = next
     }
 
-    function addPage() {
-        backend.store.insertBlankPage(canvas.currentPage, backend.store.pageTemplateAt(canvas.currentPage))
-        canvas.scrollToPage(canvas.currentPage + 1)
+    function addPage(pageTemplate) {
+        insertTemplate = pageTemplate
+        const after = canvas.currentPage
+        backend.store.insertBlankPage(after, pageTemplate)
+        canvas.scrollToPage(after + 1)
+    }
+
+    function deletePage() {
+        const page = canvas.currentPage
+        if (!backend.store.canDeletePage(page))
+            return
+        backend.store.deletePage(page)
+        backend.report(qsTr("Page %1 deleted · Ctrl+Z to undo").arg(page + 1))
     }
 
     function zoomBy(factor) {
@@ -80,8 +103,10 @@ Item {
     Connections {
         target: backend
         function onDocumentChanged() {
-            if (backend.hasDocument)
-                canvas.fitWidth()
+            if (!backend.hasDocument)
+                return
+            canvas.fitWidth()
+            editor.insertTemplate = backend.store.pageTemplateAt(0)
         }
     }
 

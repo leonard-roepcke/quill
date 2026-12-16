@@ -11,8 +11,10 @@
 #include "appfonts.h"
 #include "backend.h"
 #include "cli.h"
+#include "colormemory.h"
 #include "inkcanvas.h"
 #include "portalfilepicker.h"
+#include "syncfolder.h"
 #include "translator.h"
 
 namespace {
@@ -75,7 +77,13 @@ int run_gui(int argc, char* argv[], const QString& file)
     Translator translator;
     app.installTranslator(&translator);
     PortalFilePicker picker;
+    SyncFolder sync_folder;
+    ColorMemory color_memory;
     Backend backend(&picker);
+    backend.set_sync_folder_inplace(&sync_folder);
+    QObject::connect(backend.store(), &DocumentStore::saved, &sync_folder, &SyncFolder::noteSaved);
+    QObject::connect(&sync_folder, &SyncFolder::failed, &backend, &Backend::report);
+    QObject::connect(&color_memory, &ColorMemory::saveFailed, &backend, &Backend::report);
     if (!file.isEmpty())
         backend.open(file);
 
@@ -87,6 +95,8 @@ int run_gui(int argc, char* argv[], const QString& file)
     QObject::connect(&app, &QGuiApplication::aboutToQuit, backend.store(), &DocumentStore::flush);
     engine.rootContext()->setContextProperty("translator", &translator);
     engine.rootContext()->setContextProperty("backend", &backend);
+    engine.rootContext()->setContextProperty("syncFolder", &sync_folder);
+    engine.rootContext()->setContextProperty("colorMemory", &color_memory);
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;

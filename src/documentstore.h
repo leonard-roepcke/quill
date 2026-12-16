@@ -8,7 +8,7 @@
 #include <vector>
 
 struct Command {
-    enum class Kind { AddStrokes, RemoveStrokes, MoveStrokes, InsertPage };
+    enum class Kind { AddStrokes, RemoveStrokes, MoveStrokes, InsertPage, DeletePage };
     Kind kind = Kind::AddStrokes;
     int page = 0;
     std::vector<std::pair<std::size_t, Stroke>> strokes;
@@ -19,6 +19,8 @@ struct Command {
 
 Document apply_command(Document document, const Command& command);
 Document revert_command(Document document, const Command& command);
+Page inserted_page_after(const Document& document, int after_page, PageTemplate page_template);
+bool page_deletable(const Document& document, int page);
 
 class DocumentStore : public QObject {
     Q_OBJECT
@@ -41,6 +43,8 @@ public:
     void move_strokes_inplace(int page, const std::vector<std::uint64_t>& ids, QPointF delta_pt);
     void set_autosave_delay_inplace(int milliseconds);
     Q_INVOKABLE void insertBlankPage(int after_page, int page_template);
+    Q_INVOKABLE bool canDeletePage(int page) const;
+    Q_INVOKABLE void deletePage(int page);
     Q_INVOKABLE void undo();
     Q_INVOKABLE void redo();
     Q_INVOKABLE bool flush();

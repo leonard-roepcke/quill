@@ -2,6 +2,7 @@
 
 #include "documentstore.h"
 #include "filepicker.h"
+#include "syncfolder.h"
 #include <QFutureWatcher>
 #include <QObject>
 #include <QStringList>
@@ -38,6 +39,7 @@ public:
     QStringList recent_files() const;
     QString status_message() const;
     bool exporting() const;
+    void set_sync_folder_inplace(SyncFolder* sync_folder);
 
     Q_INVOKABLE bool open(const QString& path_or_url);
     Q_INVOKABLE bool newNotebook(int page_template);
@@ -58,8 +60,11 @@ signals:
 private:
     void remember_inplace(const QString& path);
     void finish_export_inplace();
+    QString notebook_directory() const;
+    std::optional<QString> imported_path(const QString& path);
 
     FilePicker* m_picker;
+    SyncFolder* m_sync = nullptr;
     BackendPaths m_paths;
     DocumentStore m_store;
     bool m_has_document = false;

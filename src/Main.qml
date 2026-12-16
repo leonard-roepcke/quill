@@ -33,6 +33,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+D"; context: Qt.ApplicationShortcut; enabled: win.editing && editor.hasSelection; onActivated: editor.duplicateSelection() }
     Shortcut { sequences: [StandardKey.Open]; context: Qt.ApplicationShortcut; onActivated: backend.openPicker() }
     Shortcut { sequence: "Ctrl+N"; context: Qt.ApplicationShortcut; onActivated: backend.newNotebook(1) }
+    Shortcut { sequence: "Ctrl+Shift+N"; context: Qt.ApplicationShortcut; enabled: win.editing; onActivated: editor.addPage(editor.insertTemplate) }
 
     Shortcut { sequence: "P"; context: Qt.ApplicationShortcut; enabled: win.editing; onActivated: editor.tool = 0 }
     Shortcut { sequence: "H"; context: Qt.ApplicationShortcut; enabled: win.editing; onActivated: editor.tool = 1 }

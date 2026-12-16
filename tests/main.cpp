@@ -1,5 +1,6 @@
 #include "canvas_tests.h"
 #include "core_tests.h"
+#include "notes_tests.h"
 #include "pdf_tests.h"
 #include "theme_tests.h"
 
@@ -24,6 +25,6 @@ int main(int argc, char* argv[])
     QGuiApplication app(argc, argv);
     app.setApplicationName("quill_tests");
     const int failures = run_suite<CoreTests>(argv[0]) + run_suite<PdfTests>(argv[0]) + run_suite<CanvasTests>(argv[0])
-        + run_suite<ThemeTests>(argv[0]);
+        + run_suite<ThemeTests>(argv[0]) + run_suite<NotesTests>(argv[0]);
     return std::min(failures, 255);
 }
