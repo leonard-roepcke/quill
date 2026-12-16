@@ -42,6 +42,7 @@ private slots:
     void canvas_corner_handles_scale_selection();
     void canvas_held_line_snaps_to_rectangle_corner();
     void canvas_scribble_fills_drawn_circle();
+    void canvas_scribble_fill_meets_crossing_lines();
     void benchmark_tessellation();
     void benchmark_page_render();
 };

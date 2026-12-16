@@ -1,5 +1,7 @@
 #include "shaperecognition.h"
+#include "strokegeometry.h"
 
+#include <QPainterPath>
 #include <QPoint>
 #include <QPolygonF>
 #include <QRectF>
@@ -11,16 +13,26 @@
 
 namespace {
 
-constexpr double dilation_pt = 1.5;
-constexpr double overlap_pt = 0.5;
+constexpr double gap_pt = 0.75;
+constexpr double min_reach_pt = 0.35;
+constexpr double min_radius_pixels = 0.75;
 constexpr double pixels_per_pt = 2.0;
 constexpr double max_mask_pixels = 4.5e5;
+constexpr double fine_pixels_per_pt = 4.0;
+constexpr double max_fine_pixels = 6.0e5;
+constexpr double min_refine_gain = 1.5;
+constexpr double sharp_pixels_per_pt = 2.5;
+constexpr double fine_pad_pixels = 2.0;
+constexpr double min_fine_area_fraction = 0.5;
+constexpr double miter_limit = 8.0;
+constexpr double short_edge_pixels = 3.0;
+constexpr double sharpen_reach_pixels = 8.0;
 constexpr double margin_pt = 6.0;
 constexpr double min_window_pt = 40.0;
 constexpr double stamp_spacing = 0.75;
 constexpr double full_jump_fraction = 0.35;
 constexpr double max_region_fraction = 0.9;
-constexpr double simplify_pixels = 0.6;
+constexpr double simplify_pixels = 0.7;
 constexpr double min_fill_area = 1.0;
 constexpr double shape_match_area = 0.15;
 constexpr double shape_match_slack_pt = 2.5;
@@ -44,6 +56,7 @@ struct Span {
 struct Obstacle {
     const Stroke* stroke = nullptr;
     QRectF bounds;
+    double half_width = 0;
 };
 
 struct Component {
@@ -70,7 +83,7 @@ std::vector<InkPoint> to_ink(const Path& path, float pressure)
     return points;
 }
 
-double polygon_area(const Path& polygon)
+double signed_area(const Path& polygon)
 {
     double twice = 0;
     for (std::size_t i = 0; i < polygon.size(); ++i) {
@@ -78,7 +91,12 @@ double polygon_area(const Path& polygon)
         const QPointF next = polygon[(i + 1) % polygon.size()];
         twice += current.x() * next.y() - next.x() * current.y();
     }
-    return std::abs(twice) / 2;
+    return twice / 2;
+}
+
+double polygon_area(const Path& polygon)
+{
+    return std::abs(signed_area(polygon));
 }
 
 double cross(QPointF origin, QPointF first, QPointF second)
@@ -124,9 +142,27 @@ bool same_path(const std::vector<InkPoint>& first, const std::vector<InkPoint>& 
         [](const InkPoint& left, const InkPoint& right) { return left.x == right.x && left.y == right.y; });
 }
 
-double ink_radius(const Stroke& stroke)
+double ink_radius(const Stroke& stroke, const InkPoint& point)
 {
-    return (stroke.kind == StrokeKind::Fill ? 0.0 : stroke.width / 2.0) + dilation_pt;
+    if (stroke.kind == StrokeKind::Fill)
+        return 0;
+    return stroke_radius(stroke.width, point.pressure, stroke.kind == StrokeKind::Pen);
+}
+
+double mean_radius(const Stroke& stroke)
+{
+    double sum = 0;
+    for (const InkPoint& point : stroke.points)
+        sum += ink_radius(stroke, point);
+    return sum / double(stroke.points.size());
+}
+
+double max_radius(const Stroke& stroke)
+{
+    double widest = 0;
+    for (const InkPoint& point : stroke.points)
+        widest = std::max(widest, ink_radius(stroke, point));
+    return widest;
 }
 
 QRectF points_bounds(const std::vector<InkPoint>& points)
@@ -150,8 +186,9 @@ std::vector<Obstacle> obstacles_of(const std::vector<Stroke>& strokes, const std
     for (const Stroke& stroke : strokes) {
         if (stroke.points.empty() || same_path(stroke.points, scribble))
             continue;
-        const double radius = ink_radius(stroke);
-        obstacles.push_back({ &stroke, points_bounds(stroke.points).adjusted(-radius, -radius, radius, radius) });
+        const double radius = max_radius(stroke) + gap_pt;
+        const double half_width = stroke.kind == StrokeKind::Fill ? 0.0 : mean_radius(stroke);
+        obstacles.push_back({ &stroke, points_bounds(stroke.points).adjusted(-radius, -radius, radius, radius), half_width });
     }
     return obstacles;
 }
@@ -249,28 +286,32 @@ void stamp_segment_inplace(Mask& mask, QPointF start, QPointF end, double radius
 
 void stamp_stroke_inplace(Mask& mask, const Stroke& stroke)
 {
-    const double radius = ink_radius(stroke) * mask.scale;
     const auto pixel = [&mask](const InkPoint& point) { return (QPointF(point.x, point.y) - mask.origin) * mask.scale; };
+    const auto radius_of = [&mask, &stroke](const InkPoint& point) {
+        return std::max((ink_radius(stroke, point) + gap_pt) * mask.scale, min_radius_pixels);
+    };
     const std::vector<InkPoint>& points = stroke.points;
-    const double spacing_squared = stamp_spacing * stamp_spacing * radius * radius;
     QPointF stamped = pixel(points.front());
-    stamp_disk_inplace(mask, stamped, radius);
+    double stamped_radius = radius_of(points.front());
+    stamp_disk_inplace(mask, stamped, stamped_radius);
     for (std::size_t i = 1; i < points.size(); ++i) {
         const QPointF next = pixel(points[i]);
+        const double radius = std::max(stamped_radius, radius_of(points[i]));
         const QPointF step = next - stamped;
-        if (QPointF::dotProduct(step, step) < spacing_squared && i + 1 < points.size())
+        if (QPointF::dotProduct(step, step) < stamp_spacing * stamp_spacing * radius * radius && i + 1 < points.size())
             continue;
         stamp_segment_inplace(mask, stamped, next, radius);
         stamped = next;
+        stamped_radius = radius_of(points[i]);
     }
     if (stroke.kind == StrokeKind::Fill)
-        stamp_segment_inplace(mask, stamped, pixel(points.front()), radius);
+        stamp_segment_inplace(mask, stamped, pixel(points.front()), stamped_radius);
 }
 
-Mask rasterized(const std::vector<Obstacle>& obstacles, const QRectF& area)
+Mask rasterized(const std::vector<Obstacle>& obstacles, const QRectF& area, double scale)
 {
     Mask mask;
-    mask.scale = std::min(pixels_per_pt, std::sqrt(max_mask_pixels / std::max(area.width() * area.height(), 1.0)));
+    mask.scale = scale;
     mask.origin = area.topLeft();
     mask.width = std::max(3, int(std::ceil(area.width() * mask.scale)));
     mask.height = std::max(3, int(std::ceil(area.height() * mask.scale)));
@@ -541,14 +582,203 @@ Path to_page(const Mask& mask, const Grid& grid, const Path& contour)
     return page;
 }
 
-std::optional<Path> outline_of(const Mask& mask, const Component& region)
+double length_of(QPointF vector)
 {
-    const int radius = std::max(1, int(std::lround((dilation_pt + overlap_pt) * mask.scale)));
-    const Grid grid = dilated(region, radius);
-    const Path outline = to_page(mask, grid, simplified_ring(traced_contour(grid), simplify_pixels));
+    return std::hypot(vector.x(), vector.y());
+}
+
+QPointF edge_of(const Path& ring, std::size_t index)
+{
+    return ring[(index + 1) % ring.size()] - ring[index];
+}
+
+double turn_at(const Path& ring, std::size_t index)
+{
+    const QPointF before = edge_of(ring, (index + ring.size() - 1) % ring.size());
+    const QPointF after = edge_of(ring, index);
+    return before.x() * after.y() - before.y() * after.x();
+}
+
+std::optional<QPointF> lines_meet(QPointF first_start, QPointF first_direction, QPointF second_start, QPointF second_direction)
+{
+    const double denominator = first_direction.x() * second_direction.y() - first_direction.y() * second_direction.x();
+    if (std::abs(denominator) < 1e-9 * length_of(first_direction) * length_of(second_direction))
+        return std::nullopt;
+    const QPointF offset = second_start - first_start;
+    const double along = (offset.x() * second_direction.y() - offset.y() * second_direction.x()) / denominator;
+    return first_start + first_direction * along;
+}
+
+std::optional<QPointF> sharp_corner(const Path& ring, std::size_t index, double short_length, double reach)
+{
+    const std::size_t count = ring.size();
+    const QPointF before = edge_of(ring, (index + count - 1) % count);
+    const QPointF edge = edge_of(ring, index);
+    const QPointF after = edge_of(ring, (index + 1) % count);
+    if (length_of(edge) >= short_length || length_of(before) < 2 * short_length || length_of(after) < 2 * short_length)
+        return std::nullopt;
+    const double orientation = signed_area(ring);
+    if (turn_at(ring, index) * orientation <= 0 || turn_at(ring, (index + 1) % count) * orientation <= 0)
+        return std::nullopt;
+    const std::optional<QPointF> corner = lines_meet(ring[index], before, ring[(index + 1) % count], after);
+    const QPointF middle = (ring[index] + ring[(index + 1) % count]) / 2;
+    if (!corner || length_of(*corner - middle) > reach)
+        return std::nullopt;
+    return corner;
+}
+
+Path sharpened(const Path& ring, double short_length, double reach)
+{
+    if (ring.size() < 5)
+        return ring;
+    std::vector<std::optional<QPointF>> corners;
+    corners.reserve(ring.size());
+    for (std::size_t i = 0; i < ring.size(); ++i)
+        corners.push_back(sharp_corner(ring, i, short_length, reach));
+    Path result;
+    for (std::size_t i = 0; i < ring.size(); ++i) {
+        if (corners[i])
+            result.push_back(*corners[i]);
+        else if (!corners[(i + ring.size() - 1) % ring.size()])
+            result.push_back(ring[i]);
+    }
+    return result;
+}
+
+QPointF outward_normal(QPointF edge, double orientation)
+{
+    const double length = length_of(edge);
+    const QPointF normal(edge.y() / length, -edge.x() / length);
+    return orientation > 0 ? normal : -normal;
+}
+
+Path mitered(const Path& ring, double distance)
+{
+    const double orientation = signed_area(ring);
+    Path result;
+    result.reserve(ring.size() + ring.size() / 4);
+    for (std::size_t i = 0; i < ring.size(); ++i) {
+        const QPointF before = outward_normal(edge_of(ring, (i + ring.size() - 1) % ring.size()), orientation);
+        const QPointF after = outward_normal(edge_of(ring, i), orientation);
+        const double alignment = 1 + QPointF::dotProduct(before, after);
+        const QPointF miter = (before + after) * (distance / std::max(alignment, 1e-9));
+        if (alignment > 1e-6 && length_of(miter) <= miter_limit * distance) {
+            result.push_back(ring[i] + miter);
+            continue;
+        }
+        result.push_back(ring[i] + before * distance);
+        result.push_back(ring[i] + after * distance);
+    }
+    return result;
+}
+
+Path without_repeats(const Path& ring, double tolerance)
+{
+    Path result;
+    for (const QPointF& point : ring)
+        if (result.empty() || length_of(point - result.back()) > tolerance)
+            result.push_back(point);
+    while (result.size() > 1 && length_of(result.front() - result.back()) <= tolerance)
+        result.pop_back();
+    return result;
+}
+
+Path untangled(const Path& ring)
+{
+    QPainterPath path;
+    path.setFillRule(Qt::WindingFill);
+    path.addPolygon(QPolygonF(QList<QPointF>(ring.begin(), ring.end())));
+    path.closeSubpath();
+    Path largest;
+    double largest_area = 0;
+    for (const QPolygonF& polygon : path.simplified().toFillPolygons()) {
+        const Path candidate(polygon.begin(), polygon.end());
+        const double area = polygon_area(candidate);
+        if (area > largest_area) {
+            largest_area = area;
+            largest = candidate;
+        }
+    }
+    return without_repeats(largest, 1e-6);
+}
+
+std::optional<Path> outline_of(const Mask& mask, const Component& region, double reach_under_ink)
+{
+    const Grid grid = dilated(region, 0);
+    const Path traced = to_page(mask, grid, simplified_ring(traced_contour(grid), simplify_pixels));
+    const Path ring = without_repeats(sharpened(traced, short_edge_pixels / mask.scale, sharpen_reach_pixels / mask.scale), 1e-6);
+    if (ring.size() < 3 || polygon_area(ring) < min_fill_area)
+        return std::nullopt;
+    const Path outline = untangled(mitered(ring, gap_pt + reach_under_ink));
     if (outline.size() < 3 || polygon_area(outline) < min_fill_area)
         return std::nullopt;
     return outline;
+}
+
+QRectF region_bounds(const Mask& mask, const Component& region)
+{
+    const Grid grid = padded_bounds(region, 0);
+    const QPointF top_left = mask.origin + QPointF(grid.left, grid.top) / mask.scale;
+    return QRectF(top_left, QSizeF(grid.width, grid.height) / mask.scale);
+}
+
+double reach_under_ink(const std::vector<Obstacle>& obstacles, const QRectF& bounds)
+{
+    const QRectF near = bounds.adjusted(-gap_pt, -gap_pt, gap_pt, gap_pt);
+    double thinnest = std::numeric_limits<double>::max();
+    for (const Obstacle& obstacle : obstacles)
+        if (obstacle.half_width > 0 && obstacle.bounds.intersects(near))
+            thinnest = std::min(thinnest, obstacle.half_width);
+    return thinnest == std::numeric_limits<double>::max() ? min_reach_pt : std::max(thinnest, min_reach_pt);
+}
+
+double mask_scale(const QRectF& area, double pixels, double limit)
+{
+    return std::min(limit, std::sqrt(pixels / std::max(area.width() * area.height(), 1.0)));
+}
+
+struct Located {
+    Mask mask;
+    Component region;
+};
+
+Located refined(const std::vector<Obstacle>& obstacles, Located coarse, const std::vector<InkPoint>& scribble)
+{
+    const double pad = fine_pad_pixels / coarse.mask.scale + gap_pt;
+    const QRectF window = region_bounds(coarse.mask, coarse.region).adjusted(-pad, -pad, pad, pad);
+    const double scale = mask_scale(window, max_fine_pixels, fine_pixels_per_pt);
+    if (scale <= coarse.mask.scale || (scale < coarse.mask.scale * min_refine_gain && scale < sharp_pixels_per_pt))
+        return coarse;
+    Mask mask = rasterized(obstacles, window, scale);
+    const std::optional<Component> region = seeded_region(mask, scribble);
+    if (!region || region->leaked)
+        return coarse;
+    const double coarse_area = double(coarse.region.area) / (coarse.mask.scale * coarse.mask.scale);
+    if (double(region->area) / (scale * scale) < min_fine_area_fraction * coarse_area)
+        return coarse;
+    return { std::move(mask), *region };
+}
+
+std::optional<Located> located_region(const std::vector<Obstacle>& obstacles, const std::vector<InkPoint>& scribble)
+{
+    const QRectF full = full_area(obstacles, scribble);
+    const double full_pixels = full.width() * full.height();
+    QRectF window = grown_window(points_bounds(scribble), full);
+    while (true) {
+        Mask mask = rasterized(obstacles, window, mask_scale(window, max_mask_pixels, pixels_per_pt));
+        std::optional<Component> region = seeded_region(mask, scribble);
+        if (!region)
+            return std::nullopt;
+        const double region_pt = double(region->area) / (mask.scale * mask.scale);
+        if (!region->leaked) {
+            if (region_pt > max_region_fraction * full_pixels)
+                return std::nullopt;
+            return Located { std::move(mask), std::move(*region) };
+        }
+        if (window == full)
+            return std::nullopt;
+        window = grown_window(window, full);
+    }
 }
 
 std::optional<Path> enclosed_region(const std::vector<Stroke>& page_strokes, const std::vector<InkPoint>& scribble)
@@ -556,21 +786,11 @@ std::optional<Path> enclosed_region(const std::vector<Stroke>& page_strokes, con
     const std::vector<Obstacle> obstacles = obstacles_of(page_strokes, scribble);
     if (obstacles.empty())
         return std::nullopt;
-    const QRectF full = full_area(obstacles, scribble);
-    const double full_pixels = full.width() * full.height();
-    QRectF window = grown_window(points_bounds(scribble), full);
-    while (true) {
-        const Mask mask = rasterized(obstacles, window);
-        const std::optional<Component> region = seeded_region(mask, scribble);
-        if (!region)
-            return std::nullopt;
-        const double region_pt = double(region->area) / (mask.scale * mask.scale);
-        if (!region->leaked)
-            return region_pt > max_region_fraction * full_pixels ? std::nullopt : outline_of(mask, *region);
-        if (window == full)
-            return std::nullopt;
-        window = grown_window(window, full);
-    }
+    std::optional<Located> coarse = located_region(obstacles, scribble);
+    if (!coarse)
+        return std::nullopt;
+    const Located fine = refined(obstacles, std::move(*coarse), scribble);
+    return outline_of(fine.mask, fine.region, reach_under_ink(obstacles, region_bounds(fine.mask, fine.region)));
 }
 
 bool closed_kind(ShapeKind kind)

@@ -8,6 +8,7 @@
 #include "../src/storage.h"
 #include "../src/theme.h"
 #include "../src/translator.h"
+#include "crossing_lines.h"
 
 #include <QDir>
 #include <QFile>
@@ -1096,9 +1097,32 @@ void CoreTests::flood_fill_is_fast_on_dense_page()
     QVERIFY(bounds_of(*scribble_fill_region(strokes, scribble)).width() > 400);
     strokes.pop_back();
     const double leak_ms = fastest_fill_ms(strokes, scribble);
-    qInfo("flood fill cpu time: enclosed %.1f ms, leak %.1f ms", enclosed_ms, leak_ms);
+    strokes.push_back(stroke_of(jittered(polyline({ { 150, 250 }, { 450, 250 }, { 450, 550 }, { 150, 550 }, { 150, 250 } }, 100), 0.3, 83), 1000));
+    const double box_ms = fastest_fill_ms(strokes, scribble);
+    QVERIFY(bounds_of(*scribble_fill_region(strokes, scribble)).width() > 295);
+    qInfo("flood fill cpu time: enclosed %.1f ms, leak %.1f ms, sharp box %.1f ms", enclosed_ms, leak_ms, box_ms);
     QVERIFY(enclosed_ms < 60);
     QVERIFY(leak_ms < 60);
+    QVERIFY(box_ms < 60);
+}
+
+void CoreTests::flood_fill_reaches_acute_corners_of_crossing_lines()
+{
+    const std::vector<Stroke> strokes = crossing::strokes();
+    const double half = crossing::half_width();
+    for (const crossing::Region& area : crossing::regions()) {
+        const auto region = scribble_fill_region(strokes, zigzag_points(area.scribble_area, 7, 90));
+        QVERIFY(region.has_value());
+        const QPolygonF fill = polygon_of(*region);
+        for (const QPointF& sample : crossing::corner_samples(area, 1.0))
+            QVERIFY2(fill.containsPoint(sample, Qt::OddEvenFill), qPrintable(QString("corner %1,%2").arg(sample.x()).arg(sample.y())));
+        for (const QPointF& sample : crossing::edge_samples(area, half + 0.4, 12))
+            QVERIFY2(fill.containsPoint(sample, Qt::OddEvenFill), qPrintable(QString("edge %1,%2").arg(sample.x()).arg(sample.y())));
+        for (const QPointF& sample : crossing::edge_samples(area, -(half + 0.75), 12))
+            QVERIFY2(!fill.containsPoint(sample, Qt::OddEvenFill), qPrintable(QString("beyond %1,%2").arg(sample.x()).arg(sample.y())));
+        for (const QPointF& sample : crossing::corners(area, -(half + 0.75)))
+            QVERIFY2(!fill.containsPoint(sample, Qt::OddEvenFill), qPrintable(QString("beyond corner %1,%2").arg(sample.x()).arg(sample.y())));
+    }
 }
 
 void CoreTests::storage_roundtrips_shape_and_loads_version_one()

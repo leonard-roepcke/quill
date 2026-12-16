@@ -48,6 +48,7 @@ private slots:
     void flood_fill_leak_falls_back_to_hull();
     void flood_fill_of_shape_keeps_geometry();
     void flood_fill_is_fast_on_dense_page();
+    void flood_fill_reaches_acute_corners_of_crossing_lines();
     void storage_roundtrips_shape_and_loads_version_one();
     void snaps_shapes_to_strokes();
     void moves_shape_anchors();

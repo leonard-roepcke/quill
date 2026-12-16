@@ -1,5 +1,7 @@
 #include "canvas_tests.h"
 
+#include "crossing_lines.h"
+
 #include "documentstore.h"
 #include "geometry.h"
 #include "inkcanvas.h"
@@ -436,6 +438,24 @@ std::vector<QPoint> item_path(InkCanvas* canvas, const std::vector<InkPoint>& po
 QPoint item_of(InkCanvas* canvas, QPointF page_point)
 {
     return item_point(canvas, 0, page_point);
+}
+
+QStringList gaps_between_fill_and_ink(const QImage& image, InkCanvas* canvas, double zoom_factor)
+{
+    QStringList gaps;
+    const double half = crossing::half_width();
+    for (const crossing::Region& region : crossing::regions()) {
+        std::vector<QPointF> samples = crossing::corner_samples(region, 1.5 / zoom_factor);
+        const std::vector<QPointF> edges = crossing::edge_samples(region, half + 0.75 / zoom_factor, int(40 * zoom_factor));
+        samples.insert(samples.end(), edges.begin(), edges.end());
+        for (const QPointF& sample : samples) {
+            const QPoint pixel = item_of(canvas, sample);
+            if (!image.rect().contains(pixel) || qGray(image.pixel(pixel)) < 100)
+                continue;
+            gaps.append(QString("%1,%2 gray %3").arg(sample.x()).arg(sample.y()).arg(qGray(image.pixel(pixel))));
+        }
+    }
+    return gaps;
 }
 
 }
@@ -1197,6 +1217,36 @@ void CanvasTests::canvas_held_line_snaps_to_rectangle_corner()
     QVERIFY(QLineF(nearest_to(strokes[1].shape->anchors, QPointF(300, 250)), QPointF(300, 250)).length() < 1e-3);
     QVERIFY(QLineF(nearest_to(strokes[1].shape->anchors, QPointF(450, 400)), QPointF(450, 400)).length() < 5.0);
     saved(grab(*fixture), QStringLiteral("snapped_line"));
+}
+
+void CanvasTests::canvas_scribble_fill_meets_crossing_lines()
+{
+    auto fixture = make_fixture(shape_document(crossing::strokes()));
+    QVERIFY(fixture);
+    InkCanvas* canvas = fixture->canvas;
+    canvas->set_pen_width(3);
+    for (const crossing::Region& region : crossing::regions()) {
+        std::vector<QPoint> scribble;
+        const QRectF area = region.scribble_area;
+        for (int pass = 0; pass < 10; ++pass) {
+            const QPointF from(pass % 2 == 0 ? area.left() : area.right(), area.top() + pass * area.height() / 10);
+            const QPointF to(pass % 2 == 0 ? area.right() : area.left(), area.top() + (pass + 1) * area.height() / 10);
+            for (int i = 0; i < 8; ++i)
+                scribble.push_back(item_of(canvas, from + (to - from) * (i / 8.0)));
+        }
+        drag_mouse_and_hold(&fixture->window, scribble, 600);
+    }
+    const auto& strokes = fixture->store.document().pages[0].strokes;
+    QCOMPARE(strokes.size(), 6u);
+    QCOMPARE(int(std::count_if(strokes.begin(), strokes.end(), [](const Stroke& stroke) { return stroke.kind == StrokeKind::Fill; })), 2);
+    const QImage image = saved(grab(*fixture), QStringLiteral("fill_crossing_lines"));
+    const QStringList gaps = gaps_between_fill_and_ink(image, canvas, 1.0);
+    const QPointF acute = crossing::corners(crossing::regions().front(), 0).back();
+    canvas->zoomBy(4.0, QPointF(item_of(canvas, acute)));
+    const QImage zoomed = saved(grab(*fixture), QStringLiteral("fill_crossing_lines_zoomed"));
+    QVERIFY2(gaps.isEmpty(), qPrintable(gaps.join(QStringLiteral("; "))));
+    const QStringList zoomed_gaps = gaps_between_fill_and_ink(zoomed, canvas, 4.0);
+    QVERIFY2(zoomed_gaps.isEmpty(), qPrintable(zoomed_gaps.join(QStringLiteral("; "))));
 }
 
 void CanvasTests::canvas_scribble_fills_drawn_circle()
