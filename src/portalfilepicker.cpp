@@ -94,6 +94,14 @@ PortalFileFilters document_filters()
     };
 }
 
+PortalFileFilter notebook_filter()
+{
+    return {
+        QCoreApplication::translate("PortalFilePicker", "Notebooks"),
+        { { 0, QStringLiteral("*.quill") } },
+    };
+}
+
 QString portal_token()
 {
     return QStringLiteral("quill_%1").arg(QRandomGenerator::global()->generate());
@@ -137,7 +145,22 @@ void PortalFilePicker::open_document()
     options.insert(QStringLiteral("current_folder"), portal_path_bytes(open_folder()));
     options.insert(QStringLiteral("filters"), QVariant::fromValue(document_filters()));
     options.insert(QStringLiteral("current_filter"), QVariant::fromValue(document_filter()));
+    m_pending_save = false;
     request_file(QStringLiteral("OpenFile"), tr("Open PDF or Notebook"), options);
+}
+
+void PortalFilePicker::save_notebook(const QString& folder, const QString& file_name)
+{
+    QDir().mkpath(folder);
+    QVariantMap options;
+    options.insert(QStringLiteral("accept_label"), tr("Create"));
+    options.insert(QStringLiteral("modal"), true);
+    options.insert(QStringLiteral("current_name"), file_name);
+    options.insert(QStringLiteral("current_folder"), portal_path_bytes(QDir(folder).exists() ? folder : open_folder()));
+    options.insert(QStringLiteral("filters"), QVariant::fromValue(PortalFileFilters { notebook_filter() }));
+    options.insert(QStringLiteral("current_filter"), QVariant::fromValue(notebook_filter()));
+    m_pending_save = true;
+    request_file(QStringLiteral("SaveFile"), tr("Save New Notebook"), options);
 }
 
 bool PortalFilePicker::connect_to_request_path(const QString& path)
@@ -223,13 +246,17 @@ void PortalFilePicker::handle_reply(QDBusPendingCallWatcher* watcher, int genera
 
 void PortalFilePicker::handleResponse(uint response, const QVariantMap& results)
 {
+    const bool save = m_pending_save;
     clear_pending();
     if (response != 0)
         return;
     const QStringList uris = results.value(QStringLiteral("uris")).toStringList();
     if (uris.isEmpty())
         return;
-    emit openSelected(QUrl(uris.first()));
+    if (save)
+        emit saveSelected(QUrl(uris.first()));
+    else
+        emit openSelected(QUrl(uris.first()));
 }
 
 void PortalFilePicker::clear_pending()

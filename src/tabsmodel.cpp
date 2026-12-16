@@ -56,15 +56,21 @@ int wrapped_index(int index, int count)
     return ((index % count) + count) % count;
 }
 
-TabPicker::TabPicker(std::function<void()> request, QObject* parent)
+TabPicker::TabPicker(std::function<void()> request, SaveRequest save_request, QObject* parent)
     : FilePicker(parent)
     , m_request(std::move(request))
+    , m_save_request(std::move(save_request))
 {
 }
 
 void TabPicker::open_document()
 {
     m_request();
+}
+
+void TabPicker::save_notebook(const QString& folder, const QString& file_name)
+{
+    m_save_request(this, folder, file_name);
 }
 
 void LaterDeleter::operator()(QObject* object) const
@@ -86,6 +92,10 @@ TabsModel::TabsModel(FilePicker* picker, BackendPaths paths, QString session_pat
     if (!m_picker)
         return;
     connect(m_picker, &FilePicker::openSelected, this, &TabsModel::picker_selected_inplace);
+    connect(m_picker, &FilePicker::saveSelected, this, [this](const QUrl& url) {
+        if (m_save_requester)
+            emit m_save_requester->saveSelected(url);
+    });
     connect(m_picker, &FilePicker::failed, this, [this](const QString& message) { current()->report(message); });
 }
 
@@ -242,7 +252,10 @@ void TabsModel::append_tab_inplace()
 {
     beginInsertRows({}, count(), count());
     Tab tab;
-    tab.picker.reset(new TabPicker([this] { picker_requested_inplace(); }));
+    tab.picker.reset(new TabPicker([this] { picker_requested_inplace(); },
+        [this](TabPicker* requester, const QString& folder, const QString& file_name) {
+            save_requested_inplace(requester, folder, file_name);
+        }));
     tab.backend.reset(new Backend(tab.picker.get(), m_paths));
     Backend* backend = tab.backend.get();
     QQmlEngine::setObjectOwnership(backend, QQmlEngine::CppOwnership);
@@ -377,6 +390,16 @@ void TabsModel::picker_requested_inplace()
         return;
     }
     m_picker->open_document();
+}
+
+void TabsModel::save_requested_inplace(TabPicker* requester, const QString& folder, const QString& file_name)
+{
+    if (!m_picker) {
+        current()->report(tr("No file picker is available."));
+        return;
+    }
+    m_save_requester = requester;
+    m_picker->save_notebook(folder, file_name);
 }
 
 void TabsModel::picker_selected_inplace(const QUrl& url)

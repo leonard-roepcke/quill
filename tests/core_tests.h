@@ -59,6 +59,7 @@ private slots:
     void cli_info_and_export_report_json();
     void backend_opens_and_remembers();
     void backend_new_notebook_saves_file();
+    void backend_new_notebook_asks_where_to_save();
     void theme_reads_accent();
     void translator_falls_back_and_picks_plurals();
 };

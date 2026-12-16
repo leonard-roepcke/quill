@@ -27,6 +27,19 @@
 
 namespace {
 
+class RecordingPicker : public FilePicker {
+public:
+    void open_document() override { }
+    void save_notebook(const QString& folder, const QString& file_name) override
+    {
+        save_folder = folder;
+        save_name = file_name;
+    }
+
+    QString save_folder;
+    QString save_name;
+};
+
 QByteArray two_page_pdf_bytes()
 {
     const QList<QByteArray> objects { "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
@@ -647,16 +660,34 @@ void CoreTests::backend_opens_and_remembers()
     QVERIFY(!backend.has_document());
 }
 
+void CoreTests::backend_new_notebook_asks_where_to_save()
+{
+    QTemporaryDir dir;
+    RecordingPicker picker;
+    Backend backend(&picker, { dir.filePath("recent.json"), dir.filePath("notebooks") });
+    QVERIFY(backend.newNotebook(int(PageTemplate::Dotted)));
+    QCOMPARE(picker.save_folder, dir.filePath("notebooks"));
+    QVERIFY(picker.save_name.endsWith(".quill"));
+    QVERIFY(!backend.has_document());
+    QVERIFY(!QFileInfo::exists(dir.filePath("notebooks")));
+    emit picker.saveSelected(QUrl::fromLocalFile(dir.filePath("chosen/Physics")));
+    QCOMPARE(backend.document_path(), dir.filePath("chosen/Physics.quill"));
+    QCOMPARE(load_document(backend.document_path())->pages[0].page_template, PageTemplate::Dotted);
+    QCOMPARE(notebook_file_path(dir.filePath("a.QUILL")), dir.filePath("a.QUILL"));
+}
+
 void CoreTests::backend_new_notebook_saves_file()
 {
     QTemporaryDir dir;
     Backend backend(nullptr, { dir.filePath("recent.json"), dir.filePath("notebooks") });
-    QVERIFY(backend.newNotebook(int(PageTemplate::Grid)));
+    QVERIFY(!backend.newNotebook(int(PageTemplate::Grid)));
+    QVERIFY(!backend.status_message().isEmpty());
+    QVERIFY(backend.createNotebook(dir.filePath("notebooks/a.quill"), int(PageTemplate::Grid)));
     const QString path = backend.document_path();
     QVERIFY(path.endsWith(".quill"));
     QVERIFY(QFileInfo::exists(path));
     QCOMPARE(load_document(path)->pages[0].page_template, PageTemplate::Grid);
-    QVERIFY(backend.newNotebook(0));
+    QVERIFY(backend.createNotebook(dir.filePath("notebooks/b"), 0));
     QVERIFY(backend.document_path() != path);
     QCOMPARE(backend.recent_files().size(), 2);
     backend.openPicker();

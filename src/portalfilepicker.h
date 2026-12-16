@@ -14,6 +14,7 @@ public:
     ~PortalFilePicker() override;
 
     void open_document() override;
+    void save_notebook(const QString& folder, const QString& file_name) override;
 
 private slots:
     void handleResponse(uint response, const QVariantMap& results);
@@ -28,6 +29,7 @@ private:
 
     QString m_pending_path;
     bool m_pending = false;
+    bool m_pending_save = false;
     int m_pending_generation = 0;
     QDBusPendingCallWatcher* m_pending_watcher = nullptr;
 };

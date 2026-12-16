@@ -367,7 +367,7 @@ void NotesTests::backend_uses_sync_folder()
     auto sync = sync_in(dir, dir.filePath("notes"), 60000);
     Backend backend(nullptr, { dir.filePath("recent.json"), dir.filePath("unused") });
     backend.set_sync_folder_inplace(sync.get());
-    QVERIFY(backend.newNotebook(int(PageTemplate::Lined)));
+    QVERIFY(backend.createNotebook(dir.filePath("notes/a.quill"), int(PageTemplate::Lined)));
     QCOMPARE(QFileInfo(backend.document_path()).absolutePath(), dir.filePath("notes"));
     Document source = new_notebook(dir.filePath("x.quill"), PageTemplate::Blank);
     const QString original = dir.filePath("downloads/slides.pdf");
@@ -394,9 +394,9 @@ void NotesTests::every_tab_uses_sync_folder()
     QVERIFY(sync->is_git());
     TabsModel tabs(nullptr, { dir.filePath("recent.json"), dir.filePath("unused") }, {});
     tabs.set_sync_folder_inplace(sync.get());
-    QVERIFY(tabs.current()->newNotebook(int(PageTemplate::Blank)));
+    QVERIFY(tabs.current()->createNotebook(work + "/a.quill", int(PageTemplate::Blank)));
     QCOMPARE(tabs.newTab(), 1);
-    QVERIFY(tabs.current()->newNotebook(int(PageTemplate::Grid)));
+    QVERIFY(tabs.current()->createNotebook(work + "/b.quill", int(PageTemplate::Grid)));
     QCOMPARE(QFileInfo(tabs.backendAt(1)->document_path()).absolutePath(), work);
     tabs.newTab();
     Document source = new_notebook(dir.filePath("x.quill"), PageTemplate::Blank);

@@ -23,6 +23,14 @@
 
 namespace {
 
+class SavePicker : public FilePicker {
+public:
+    void open_document() override { }
+    void save_notebook(const QString& folder, const QString&) override { asked_folder = folder; }
+
+    QString asked_folder;
+};
+
 QByteArray square_pdf(int left)
 {
     const QByteArray content = "0 0 0 rg " + QByteArray::number(left) + " 300 100 300 re f\n";
@@ -521,4 +529,17 @@ void TabsTests::editor_shows_shape_selection_image_and_color_menu()
     grab_gpu_window(gpu);
     QVERIFY(no_warnings(*app));
     save_grab(gpu, "editor-color-menu.png");
+}
+
+void TabsTests::save_dialog_result_goes_to_asking_tab()
+{
+    QTemporaryDir dir;
+    SavePicker picker;
+    TabsModel tabs(&picker, { dir.filePath("recent.json"), dir.filePath("notebooks") }, {});
+    QVERIFY(tabs.current()->newNotebook(int(PageTemplate::Lined)));
+    QCOMPARE(picker.asked_folder, dir.filePath("notebooks"));
+    QCOMPARE(tabs.newTab(), 1);
+    emit picker.saveSelected(QUrl::fromLocalFile(dir.filePath("here/Notes.quill")));
+    QCOMPARE(tabs.backendAt(0)->document_path(), dir.filePath("here/Notes.quill"));
+    QVERIFY(!tabs.backendAt(1)->has_document());
 }

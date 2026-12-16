@@ -8,6 +8,7 @@ private slots:
     void session_roundtrips_and_rejects_garbage();
     void document_key_matches_pdf_and_sidecar();
     void wrapped_index_cycles();
+    void save_dialog_result_goes_to_asking_tab();
     void open_reuses_empty_tab_and_appends();
     void open_dedupes_to_existing_tab();
     void backend_open_of_open_file_switches_tab();

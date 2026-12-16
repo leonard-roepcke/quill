@@ -16,6 +16,7 @@ struct BackendPaths {
 
 BackendPaths default_backend_paths();
 QString local_path_from(const QString& path_or_url);
+QString notebook_file_path(const QString& path_or_url);
 QString document_title(const Document& document);
 
 class Backend : public QObject {
@@ -43,6 +44,7 @@ public:
 
     Q_INVOKABLE bool open(const QString& path_or_url);
     Q_INVOKABLE bool newNotebook(int page_template);
+    Q_INVOKABLE bool createNotebook(const QString& path_or_url, int page_template);
     Q_INVOKABLE void openPicker();
     Q_INVOKABLE void exportPdf();
     Q_INVOKABLE void closeDocument();
@@ -68,6 +70,7 @@ private:
     BackendPaths m_paths;
     DocumentStore m_store;
     bool m_has_document = false;
+    int m_pending_template = 0;
     QString m_document_path;
     QStringList m_recent;
     QString m_status;

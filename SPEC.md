@@ -13,7 +13,7 @@ Top priority: zero perceived ink lag. Everything else is secondary.
 
 ## Features (v1)
 - Import PDF (portal picker, or `quill open file.pdf`). Original is never modified.
-- New blank notebook: page templates blank / lined / grid (A4 portrait). Add page after current page.
+- New blank notebook: page templates blank / lined / grid / dotted (A4 portrait), saved where the user picks in a save dialog. Add page after current page.
 - Tools: pen (pressure-sensitive width), highlighter (semi-transparent, drawn under pen ink, flat width),
   stroke eraser (removes whole strokes it touches), lasso (select strokes, drag to move, Delete to remove).
   Pen's hardware eraser end always erases. Touch (finger) scrolls/pinch-zooms, never draws (palm rejection).

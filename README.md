@@ -3,9 +3,9 @@
 Native, low-latency PDF annotation and handwritten notes for Omarchy. Built with C++20, Qt Quick and MuPDF.
 
 - Open a PDF and write on it with pen, highlighter, stroke eraser and lasso. The original is never modified.
-- Start a notebook with blank, lined or grid pages and add pages as you go.
+- Start a notebook with blank, lined, grid or dotted pages and add pages as you go.
 - Everything autosaves beside the document: `foo.pdf` keeps its ink in `foo.pdf.quill`, notebooks are `name.quill`
-  (new ones land in `~/Documents/Quill`).
+  (a new notebook asks where to save it, starting in `~/Documents/Quill`).
 - `Ctrl+E` exports `foo.annotated.pdf` with the original pages kept as vectors and the ink drawn on top.
 - The pen's eraser end always erases; fingers scroll and pinch-zoom, never draw.
 - Tabs: each document opens in its own tab; open tabs come back on the next start.

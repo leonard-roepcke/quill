@@ -25,11 +25,14 @@ int wrapped_index(int index, int count);
 class TabPicker : public FilePicker {
     Q_OBJECT
 public:
-    explicit TabPicker(std::function<void()> request, QObject* parent = nullptr);
+    using SaveRequest = std::function<void(TabPicker*, const QString&, const QString&)>;
+    TabPicker(std::function<void()> request, SaveRequest save_request, QObject* parent = nullptr);
     void open_document() override;
+    void save_notebook(const QString& folder, const QString& file_name) override;
 
 private:
     std::function<void()> m_request;
+    SaveRequest m_save_request;
 };
 
 struct LaterDeleter {
@@ -91,9 +94,11 @@ private:
     void document_changed_inplace(Backend* backend);
     void picker_requested_inplace();
     void picker_selected_inplace(const QUrl& url);
+    void save_requested_inplace(TabPicker* requester, const QString& folder, const QString& file_name);
     void schedule_save_inplace();
 
     QPointer<FilePicker> m_picker;
+    QPointer<TabPicker> m_save_requester;
     QPointer<SyncFolder> m_sync;
     BackendPaths m_paths;
     QString m_session_path;

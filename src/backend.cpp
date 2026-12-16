@@ -20,6 +20,12 @@ QString local_path_from(const QString& path_or_url)
     return QFileInfo(path_or_url).absoluteFilePath();
 }
 
+QString notebook_file_path(const QString& path_or_url)
+{
+    const QString local = local_path_from(path_or_url);
+    return local.endsWith(".quill", Qt::CaseInsensitive) ? local : local + ".quill";
+}
+
 QString document_title(const Document& document)
 {
     const QString path = document.pdf_path.isEmpty() ? document.sidecar_path : document.pdf_path;
@@ -42,6 +48,8 @@ Backend::Backend(FilePicker* picker, BackendPaths paths, QObject* parent)
     if (!m_picker)
         return;
     connect(m_picker, &FilePicker::openSelected, this, [this](const QUrl& url) { open(url.toString()); });
+    connect(m_picker, &FilePicker::saveSelected, this,
+        [this](const QUrl& url) { createNotebook(url.toString(), m_pending_template); });
     connect(m_picker, &FilePicker::failed, this, &Backend::report);
 }
 
@@ -159,9 +167,21 @@ bool Backend::open(const QString& path_or_url)
 
 bool Backend::newNotebook(int page_template)
 {
-    const auto clamped = std::clamp(page_template, 0, static_cast<int>(PageTemplate::Dotted));
+    if (!m_picker) {
+        report(tr("No file picker is available."));
+        return false;
+    }
+    m_pending_template = page_template;
     const QString stem = tr("Notebook %1").arg(QDateTime::currentDateTime().toString("yyyy-MM-dd HHmm"));
-    const QString path = unique_notebook_path(notebook_directory(), stem);
+    const QString folder = notebook_directory();
+    m_picker->save_notebook(folder, QFileInfo(unique_notebook_path(folder, stem)).fileName());
+    return true;
+}
+
+bool Backend::createNotebook(const QString& path_or_url, int page_template)
+{
+    const auto clamped = std::clamp(page_template, 0, static_cast<int>(PageTemplate::Dotted));
+    const QString path = notebook_file_path(path_or_url);
     const Document document = new_notebook(path, static_cast<PageTemplate>(clamped));
     if (const auto error = save_document(document)) {
         report(*error);
