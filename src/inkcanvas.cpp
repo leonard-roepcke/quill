@@ -1321,6 +1321,7 @@ void InkCanvas::hold_elapsed_inplace()
         fill.kind = StrokeKind::Fill;
         fill.argb = fill_argb(m_color, m_live.stroke.kind == StrokeKind::Highlighter);
         fill.points = with_pressure(std::move(*region), 1.0f);
+        fill.shape = region_shape(strokes, fill.points);
         snap_live_inplace(LiveMode::Fill, std::move(fill));
         return;
     }

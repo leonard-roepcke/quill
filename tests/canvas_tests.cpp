@@ -1230,6 +1230,9 @@ void CanvasTests::canvas_scribble_fills_drawn_circle()
     QCOMPARE(strokes[0].id, 1u);
     QCOMPARE(strokes[1].kind, StrokeKind::Fill);
     QCOMPARE(strokes[1].argb & 0x00ffffffU, 0x1f5fd6U);
+    QVERIFY(strokes[1].shape);
+    QCOMPARE(strokes[1].shape->kind, ShapeKind::Ellipse);
+    QCOMPARE(strokes[1].shape->anchors, strokes[0].shape->anchors);
     QVERIFY2(polygon_area(strokes[1].points) > 0.8 * 3.14159 * 78 * 78, qPrintable(QString::number(polygon_area(strokes[1].points))));
     QVERIFY(polygon_area(strokes[1].points) < 3.14159 * 82 * 82);
     const QImage image = saved(grab(*fixture), QStringLiteral("scribble_fill"));
