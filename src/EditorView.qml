@@ -5,15 +5,16 @@ Item {
     id: editor
     property int tool: 0
     property int lassoMode: 0
-    property var colorIndexes: [0, 0, 0, 0]
-    property var widthIndexes: [1, 1, 1, 1]
+    property var colorIndexes: [0, 0, 0, 0, 0]
+    property var widthIndexes: [1, 1, 1, 1, 1]
     readonly property var palettes: [
         ["#111111", "#1f5fd6", "#d32f2f", "#2e8b3e", Mn.accent],
         ["#ffe14d", "#7ce38b", "#ff8ad8", "#7cc7ff", Mn.accent],
         [],
+        [],
         []
     ]
-    readonly property var widthPresets: [[0.8, 1.6, 3.0], [8, 14, 22], [3, 8, 16], []]
+    readonly property var widthPresets: [[0.8, 1.6, 3.0], [8, 14, 22], [3, 8, 16], [], []]
     readonly property var swatches: palettes[tool]
     readonly property var widths: widthPresets[tool]
     readonly property bool usesColor: swatches.length > 0
@@ -75,6 +76,8 @@ Item {
         color: editor.color
         penWidth: editor.penWidth
         accentColor: Mn.accent
+        onGestureUndo: backend.report(qsTr("Undo"))
+        onGestureRedo: backend.report(qsTr("Redo"))
     }
 
     Connections {
