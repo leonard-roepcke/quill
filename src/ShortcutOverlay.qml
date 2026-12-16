@@ -18,7 +18,9 @@ Rectangle {
         ["Ctrl+= / Ctrl+-", qsTr("Zoom in and out")],
         ["Ctrl+0", qsTr("Fit width")],
         ["Ctrl+O", qsTr("Open PDF or notebook")],
-        ["Ctrl+N", qsTr("New notebook")],
+        ["Ctrl+N / Ctrl+T", qsTr("New tab")],
+        ["Ctrl+W", qsTr("Close tab")],
+        ["Ctrl+Tab / Ctrl+1 – 9", qsTr("Switch tab")],
         ["Ctrl+E", qsTr("Export PDF")],
         ["?", qsTr("Show or hide shortcuts")],
         ["Q / Ctrl+Q", qsTr("Quit")]

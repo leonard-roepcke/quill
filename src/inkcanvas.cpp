@@ -413,7 +413,8 @@ PageNodes make_page_nodes(QQuickWindow* window, const Page& page)
     background->setRect(QRectF(0, 0, page.width_pt, page.height_pt));
     background->setColor(Qt::white);
     nodes.transform->appendChildNode(background);
-    nodes.image_slot = appended_node(nodes.transform);
+    nodes.image_slot = new QSGTransformNode;
+    nodes.transform->appendChildNode(nodes.image_slot);
     const auto gray = static_cast<int>(template_line_gray * 255);
     nodes.transform->appendChildNode(line_node(template_vertices(page), QColor(gray, gray, gray)));
     nodes.highlight_layer = appended_node(nodes.transform);
@@ -863,6 +864,27 @@ void InkCanvas::itemChange(ItemChange change, const ItemChangeData& value)
     QQuickItem::itemChange(change, value);
     if (change == ItemSceneChange)
         attach_window_inplace(value.window);
+    if (change == ItemVisibleHasChanged)
+        visibility_changed_inplace(value.boolValue);
+}
+
+void InkCanvas::visibility_changed_inplace(bool visible)
+{
+    if (m_window && visible)
+        m_window->installEventFilter(this);
+    if (m_window && !visible)
+        m_window->removeEventFilter(this);
+    update();
+    if (visible) {
+        request_rasters_inplace();
+        return;
+    }
+    if (m_tablet_drawing) {
+        m_tablet_drawing = false;
+        pointer_release_inplace();
+    }
+    m_renderer->cancel_all();
+    m_rasters.clear();
 }
 
 void InkCanvas::attach_window_inplace(QQuickWindow* window)
@@ -878,7 +900,8 @@ void InkCanvas::attach_window_inplace(QQuickWindow* window)
     m_rasters.clear();
     if (!m_window)
         return;
-    m_window->installEventFilter(this);
+    if (isVisible())
+        m_window->installEventFilter(this);
     if (m_latency.enabled)
         connect(m_window, &QQuickWindow::frameSwapped, this, &InkCanvas::frame_swapped_inplace, Qt::DirectConnection);
 }
@@ -1537,7 +1560,7 @@ std::vector<std::uint64_t> InkCanvas::hidden_ids(int page) const
 
 void InkCanvas::request_rasters_inplace()
 {
-    if (!m_store || !m_window || m_store->document().pdf_path.isEmpty())
+    if (!m_store || !m_window || !isVisible() || m_store->document().pdf_path.isEmpty())
         return;
     const auto [first, last] = visible_pages();
     const auto& pages = m_store->document().pages;
@@ -1555,7 +1578,7 @@ void InkCanvas::request_rasters_inplace()
 
 void InkCanvas::raster_ready_inplace(const QString& path, int page, float pixels_per_point, const QImage& image)
 {
-    if (!m_store || path != m_store->document().pdf_path || image.isNull())
+    if (!m_store || !isVisible() || path != m_store->document().pdf_path || image.isNull())
         return;
     const auto& pages = m_store->document().pages;
     for (std::size_t i = 0; i < pages.size(); ++i) {
@@ -1572,9 +1595,22 @@ void InkCanvas::raster_ready_inplace(const QString& path, int page, float pixels
     }
 }
 
+static void drop_rasters_inplace(CanvasNode& root)
+{
+    for (auto& [page, nodes] : root.pages) {
+        delete nodes.image;
+        nodes.image = nullptr;
+    }
+}
+
 QSGNode* InkCanvas::updatePaintNode(QSGNode* old_node, UpdatePaintNodeData*)
 {
     auto* root = static_cast<CanvasNode*>(old_node);
+    if (!isVisible()) {
+        if (root)
+            drop_rasters_inplace(*root);
+        return root;
+    }
     if (!root)
         root = new CanvasNode;
     sync_latency_inplace();

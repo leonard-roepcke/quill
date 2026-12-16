@@ -1,0 +1,19 @@
+#pragma once
+
+#include <QObject>
+
+class TabsTests : public QObject {
+    Q_OBJECT
+private slots:
+    void session_roundtrips_and_rejects_garbage();
+    void document_key_matches_pdf_and_sidecar();
+    void wrapped_index_cycles();
+    void open_reuses_empty_tab_and_appends();
+    void open_dedupes_to_existing_tab();
+    void backend_open_of_open_file_switches_tab();
+    void failed_open_drops_new_tab();
+    void switch_next_previous_and_move();
+    void closing_tab_flushes_autosave();
+    void session_restores_tabs();
+    void three_tabs_show_one_canvas();
+};
