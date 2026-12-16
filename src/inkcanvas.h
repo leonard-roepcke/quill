@@ -193,6 +193,7 @@ protected:
 
 private:
     void attach_window_inplace(QQuickWindow* window);
+    void visibility_changed_inplace(bool visible);
     bool handle_tablet(QTabletEvent* event);
     bool accepts_pen_at(QPointF scene_point) const;
     bool pen_near() const;

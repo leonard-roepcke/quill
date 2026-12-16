@@ -8,6 +8,7 @@ Native, low-latency PDF annotation and handwritten notes for Omarchy. Built with
   (new ones land in `~/Documents/Quill`).
 - `Ctrl+E` exports `foo.annotated.pdf` with the original pages kept as vectors and the ink drawn on top.
 - The pen's eraser end always erases; fingers scroll and pinch-zoom, never draw.
+- Tabs: each document opens in its own tab; open tabs come back on the next start.
 
 ## Shortcuts
 
@@ -21,7 +22,9 @@ Native, low-latency PDF annotation and handwritten notes for Omarchy. Built with
 | `Ctrl+=` / `Ctrl+-` | Zoom in and out |
 | `Ctrl+0` | Fit width |
 | `Ctrl+O` | Open a PDF or notebook |
-| `Ctrl+N` | New lined notebook |
+| `Ctrl+N` / `Ctrl+T` | New tab |
+| `Ctrl+W` | Close tab (middle-click works too) |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` / `Ctrl+1` – `9` | Switch tab |
 | `Ctrl+E` | Export PDF |
 | `?` | Show all shortcuts |
 | `Q` / `Ctrl+Q` | Quit |

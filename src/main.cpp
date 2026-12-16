@@ -13,6 +13,7 @@
 #include "cli.h"
 #include "inkcanvas.h"
 #include "portalfilepicker.h"
+#include "tabsmodel.h"
 #include "translator.h"
 
 namespace {
@@ -75,18 +76,22 @@ int run_gui(int argc, char* argv[], const QString& file)
     Translator translator;
     app.installTranslator(&translator);
     PortalFilePicker picker;
-    Backend backend(&picker);
+    TabsModel tabs(&picker);
+    tabs.restore_inplace();
     if (!file.isEmpty())
-        backend.open(file);
+        tabs.open(file);
 
     qmlRegisterType<InkCanvas>("Quill", 1, 0, "InkCanvas");
     qmlRegisterUncreatableType<DocumentStore>("Quill", 1, 0, "DocumentStore", "Owned by the backend");
 
     QQmlApplicationEngine engine;
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
-    QObject::connect(&app, &QGuiApplication::aboutToQuit, backend.store(), &DocumentStore::flush);
+    QObject::connect(&app, &QGuiApplication::aboutToQuit, &tabs, &TabsModel::flushAll);
     engine.rootContext()->setContextProperty("translator", &translator);
-    engine.rootContext()->setContextProperty("backend", &backend);
+    engine.rootContext()->setContextProperty("tabs", &tabs);
+    engine.rootContext()->setContextProperty("backend", tabs.current());
+    QObject::connect(&tabs, &TabsModel::currentChanged, &engine,
+        [&engine, &tabs] { engine.rootContext()->setContextProperty("backend", tabs.current()); });
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;

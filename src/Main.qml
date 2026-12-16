@@ -25,6 +25,7 @@ ApplicationWindow {
 
     property bool helpVisible: false
     readonly property bool editing: backend.hasDocument
+    readonly property Item editor: pages.currentEditor
 
     Shortcut { sequences: ["?", "Shift+?"]; context: Qt.ApplicationShortcut; onActivated: win.helpVisible = !win.helpVisible }
     Shortcut { sequences: ["Q", StandardKey.Quit, "Ctrl+Q"]; context: Qt.ApplicationShortcut; onActivated: Qt.quit() }
@@ -32,7 +33,6 @@ ApplicationWindow {
     Shortcut { sequence: "Esc"; context: Qt.ApplicationShortcut; enabled: !win.helpVisible && win.editing && editor.hasSelection; onActivated: editor.clearSelection() }
     Shortcut { sequence: "Ctrl+D"; context: Qt.ApplicationShortcut; enabled: win.editing && editor.hasSelection; onActivated: editor.duplicateSelection() }
     Shortcut { sequences: [StandardKey.Open]; context: Qt.ApplicationShortcut; onActivated: backend.openPicker() }
-    Shortcut { sequence: "Ctrl+N"; context: Qt.ApplicationShortcut; onActivated: backend.newNotebook(1) }
 
     Shortcut { sequence: "P"; context: Qt.ApplicationShortcut; enabled: win.editing; onActivated: editor.tool = 0 }
     Shortcut { sequence: "H"; context: Qt.ApplicationShortcut; enabled: win.editing; onActivated: editor.tool = 1 }
@@ -56,15 +56,19 @@ ApplicationWindow {
         LayoutMirroring.enabled: Qt.application.layoutDirection === Qt.RightToLeft
         LayoutMirroring.childrenInherit: true
 
-        StartScreen {
-            anchors.fill: parent
-            visible: !win.editing
+        TabStrip {
+            id: strip
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
         }
 
-        EditorView {
-            id: editor
-            anchors.fill: parent
-            visible: win.editing
+        TabPages {
+            id: pages
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: strip.bottom
+            anchors.bottom: parent.bottom
         }
 
         Toast {
