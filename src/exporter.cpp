@@ -1,5 +1,6 @@
 #include "exporter.h"
 
+#include "imageexport.h"
 #include "mupdfcontext.h"
 #include "pagetemplate.h"
 #include "strokeoutline.h"
@@ -110,9 +111,10 @@ std::string page_overlay(const Page& page, const QTransform& model_to_pdf)
     const std::string fills = fill_strokes(page.strokes);
     const std::string ink = strokes_of_kind(page.strokes, StrokeKind::Pen);
     const std::string lines = page.pdf_index < 0 ? template_content(page) : std::string();
-    if (highlights.empty() && fills.empty() && ink.empty() && lines.empty())
+    const std::string images = image_draw_ops(page);
+    if (highlights.empty() && fills.empty() && ink.empty() && lines.empty() && images.empty())
         return {};
-    std::string ops = "q\n" + matrix_operator(model_to_pdf) + lines;
+    std::string ops = "q\n" + matrix_operator(model_to_pdf) + lines + images;
     if (!highlights.empty())
         ops += std::format("q /{} gs\n{}Q\n", highlighter_state, highlights);
     return ops + fills + ink + "Q\n";
@@ -171,7 +173,9 @@ std::optional<QString> append_blank_page(fz_context* ctx, pdf_document* out, con
     });
     const auto resources = fz_own<pdf_drop_obj>(ctx, raw_resources);
     const auto page_object = fz_own<pdf_drop_obj>(ctx, raw_page);
-    return error;
+    if (error)
+        return error;
+    return add_image_xobjects(ctx, out, -1, page);
 }
 
 std::optional<QTransform> source_model_to_pdf(fz_context* ctx, pdf_document* source, int page_index)
@@ -229,7 +233,9 @@ std::optional<QString> overlay_grafted_page(fz_context* ctx, pdf_document* out, 
         wrap_contents_inplace(ctx, out, page_object, raw_contents, {prefix->get(), suffix->get(), fill_alphas(page)});
     });
     const auto contents = fz_own<pdf_drop_obj>(ctx, raw_contents);
-    return error;
+    if (error)
+        return error;
+    return add_image_xobjects(ctx, out, out_index, page);
 }
 
 std::optional<QString> append_source_page(fz_context* ctx, pdf_document* out, pdf_graft_map* map, pdf_document* source, const Page& page)
@@ -241,7 +247,7 @@ std::optional<QString> append_source_page(fz_context* ctx, pdf_document* out, pd
     });
     if (error)
         return error;
-    if (page.strokes.empty())
+    if (page.strokes.empty() && page.images.empty())
         return std::nullopt;
     const std::optional<QTransform> model_to_pdf = source_model_to_pdf(ctx, source, page.pdf_index);
     if (!model_to_pdf)

@@ -12,9 +12,9 @@
 #include <QQuickItem>
 #include <QTimer>
 #include <QTransform>
-#include <optional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <vector>
 
@@ -40,6 +40,8 @@ struct HandleDrag {
     bool keep_aspect = false;
     std::vector<Stroke> originals;
     std::vector<Stroke> preview;
+    std::vector<PageImage> image_originals;
+    std::vector<PageImage> image_preview;
     QRectF start_bounds;
     QTransform transform;
     bool moved = false;
@@ -163,6 +165,9 @@ public:
     Q_INVOKABLE void clearSelection();
     Q_INVOKABLE void fitWidth();
     Q_INVOKABLE void zoomBy(qreal factor, QPointF anchor);
+    Q_INVOKABLE bool pasteImage();
+    int insert_images_inplace(const std::vector<QImage>& images, QPointF item_point);
+    QPointF paste_point() const;
 
 signals:
     void storeChanged();
@@ -193,6 +198,12 @@ protected:
     void touchEvent(QTouchEvent* event) override;
     void touchUngrabEvent() override;
     void wheelEvent(QWheelEvent* event) override;
+    void hoverEnterEvent(QHoverEvent* event) override;
+    void hoverMoveEvent(QHoverEvent* event) override;
+    void hoverLeaveEvent(QHoverEvent* event) override;
+    void dragEnterEvent(QDragEnterEvent* event) override;
+    void dragMoveEvent(QDragMoveEvent* event) override;
+    void dropEvent(QDropEvent* event) override;
     void releaseResources() override;
 
 private:
@@ -224,6 +235,7 @@ private:
     void drag_commit_inplace();
     void tap_select_inplace(int page, QPointF page_point, bool keep_when_missed);
     std::vector<Stroke> shown_selection() const;
+    std::vector<PageImage> shown_images() const;
     std::vector<Handle> selection_handles() const;
     std::optional<Handle> handle_at(QPointF item_point) const;
     QRectF shown_bounds() const;
@@ -231,6 +243,7 @@ private:
     void handle_extend_inplace(QPointF page_point);
     void handle_commit_inplace();
     void set_selection_inplace(Selection selection);
+    Selection selection_of(int page, const std::vector<std::uint64_t>& ids) const;
     QRectF selection_item_rect() const;
     void refresh_selection_rect_inplace();
 
@@ -259,6 +272,8 @@ private:
 
     void sync_pages_inplace(CanvasNode& root);
     void sync_page_strokes_inplace(CanvasNode& root, int page);
+    void sync_page_images_inplace(CanvasNode& root, int page);
+    void prune_textures_inplace(CanvasNode& root);
     void sync_raster_inplace(CanvasNode& root, int page);
     void sync_live_inplace(CanvasNode& root);
     void upload_live_inplace(CanvasNode& root);
@@ -290,6 +305,7 @@ private:
     LassoMode m_lasso_mode = LassoMode::Freeform;
     Selection m_selection;
     HandleDrag m_handle;
+    std::optional<QPointF> m_pointer_point;
     QRectF m_selection_rect;
     QTimer m_hold_timer;
     QTimer m_flash_timer;

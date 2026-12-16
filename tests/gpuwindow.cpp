@@ -46,6 +46,7 @@ std::unique_ptr<GpuWindow> make_gpu_window(QSize size)
     const auto schedule = [raw] { QTimer::singleShot(0, &raw->window, [raw] { render_gpu_frame_inplace(*raw); }); };
     QObject::connect(&gpu->control, &QQuickRenderControl::renderRequested, &gpu->window, schedule);
     QObject::connect(&gpu->control, &QQuickRenderControl::sceneChanged, &gpu->window, schedule);
+    QWindowPrivate::get(&gpu->window)->visible = true;
     render_gpu_frame_inplace(*gpu);
     return gpu;
 }
@@ -83,6 +84,5 @@ void host_window_content_inplace(QQuickWindow* source, QQuickWindow* host)
     const QList<QQuickItem*> children = source->contentItem()->childItems();
     for (QQuickItem* child : children)
         child->setParentItem(host->contentItem());
-    QWindowPrivate::get(host)->visible = true;
     QWindowSystemInterface::handleFocusWindowChanged<QWindowSystemInterface::SynchronousDelivery>(host);
 }

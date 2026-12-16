@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QByteArray>
+#include <QRectF>
 #include <QString>
 #include <QPointF>
 #include <cstdint>
@@ -31,12 +33,19 @@ struct Stroke {
     std::optional<ShapeGeometry> shape;
 };
 
+struct PageImage {
+    std::uint64_t id = 0;
+    QRectF rect_pt;
+    QByteArray png;
+};
+
 struct Page {
     int pdf_index = -1;
     PageTemplate page_template = PageTemplate::Blank;
     float width_pt = 595.0f;
     float height_pt = 842.0f;
     std::vector<Stroke> strokes;
+    std::vector<PageImage> images;
 };
 
 struct Document {

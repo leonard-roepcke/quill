@@ -154,18 +154,47 @@ Stroke stroke_from_json(const QJsonObject& object)
     return stroke;
 }
 
+QJsonObject image_to_json(const PageImage& image)
+{
+    return {
+        { "id", static_cast<double>(image.id) },
+        { "x", image.rect_pt.x() },
+        { "y", image.rect_pt.y() },
+        { "width", image.rect_pt.width() },
+        { "height", image.rect_pt.height() },
+        { "png", QString::fromLatin1(image.png.toBase64()) },
+    };
+}
+
+PageImage image_from_json(const QJsonObject& object)
+{
+    PageImage image;
+    image.id = static_cast<std::uint64_t>(object.value("id").toDouble());
+    image.rect_pt = QRectF(object.value("x").toDouble(), object.value("y").toDouble(), object.value("width").toDouble(),
+        object.value("height").toDouble());
+    image.png = QByteArray::fromBase64(object.value("png").toString().toLatin1());
+    return image;
+}
+
 QJsonObject page_to_json(const Page& page)
 {
     QJsonArray strokes;
     for (const auto& stroke : page.strokes)
         strokes.append(stroke_to_json(stroke));
-    return {
+    QJsonObject object {
         { "pdf_index", page.pdf_index },
         { "template", template_name(page.page_template) },
         { "width_pt", page.width_pt },
         { "height_pt", page.height_pt },
         { "strokes", strokes },
     };
+    if (page.images.empty())
+        return object;
+    QJsonArray images;
+    for (const auto& image : page.images)
+        images.append(image_to_json(image));
+    object.insert("images", images);
+    return object;
 }
 
 Page page_from_json(const QJsonObject& object)
@@ -177,6 +206,11 @@ Page page_from_json(const QJsonObject& object)
     page.height_pt = static_cast<float>(object.value("height_pt").toDouble(842.0));
     for (const auto& value : object.value("strokes").toArray())
         page.strokes.push_back(stroke_from_json(value.toObject()));
+    for (const auto& value : object.value("images").toArray()) {
+        PageImage image = image_from_json(value.toObject());
+        if (!image.png.isEmpty() && !image.rect_pt.isEmpty())
+            page.images.push_back(std::move(image));
+    }
     return page;
 }
 
@@ -186,6 +220,9 @@ std::uint64_t highest_stroke_id(const Document& document)
     for (const auto& page : document.pages)
         for (const auto& stroke : page.strokes)
             highest = std::max(highest, stroke.id);
+    for (const auto& page : document.pages)
+        for (const auto& image : page.images)
+            highest = std::max(highest, image.id);
     return highest;
 }
 

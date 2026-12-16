@@ -57,5 +57,7 @@
   "Rectangle select (L)": "Rechteckauswahl (L)",
   "Switch freeform / rectangle lasso": "Freihand- / Rechteck-Lasso wechseln",
   "Duplicate selection": "Auswahl duplizieren",
-  "Deselect": "Auswahl aufheben"
+  "Deselect": "Auswahl aufheben",
+  "Paste image": "Bild einfügen",
+  "No image on the clipboard": "Kein Bild in der Zwischenablage"
 }

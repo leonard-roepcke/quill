@@ -15,6 +15,7 @@ Rectangle {
         ["Ctrl+Shift+Z / Ctrl+Y", qsTr("Redo")],
         ["Delete", qsTr("Delete selection")],
         ["Ctrl+D", qsTr("Duplicate selection")],
+        ["Ctrl+V", qsTr("Paste image")],
         ["Esc", qsTr("Deselect")],
         ["Ctrl+= / Ctrl+-", qsTr("Zoom in and out")],
         ["Ctrl+0", qsTr("Fit width")],

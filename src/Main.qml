@@ -50,6 +50,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+0"; context: Qt.ApplicationShortcut; enabled: win.editing; onActivated: editor.fitWidth() }
     Shortcut { sequences: ["Ctrl+=", "Ctrl++"]; context: Qt.ApplicationShortcut; enabled: win.editing; onActivated: editor.zoomBy(1.25) }
     Shortcut { sequence: "Ctrl+-"; context: Qt.ApplicationShortcut; enabled: win.editing; onActivated: editor.zoomBy(0.8) }
+    Shortcut { sequences: [StandardKey.Paste]; context: Qt.ApplicationShortcut; enabled: win.editing; onActivated: editor.paste() }
     Shortcut { sequences: [StandardKey.Delete, "Backspace"]; context: Qt.ApplicationShortcut; enabled: win.editing; onActivated: editor.deleteSelection() }
 
     Item {

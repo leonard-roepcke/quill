@@ -3,13 +3,20 @@
 #include "model.h"
 #include <QObject>
 #include <QPointF>
+#include <QRectF>
 #include <QTransform>
 #include <QTimer>
 #include <utility>
 #include <vector>
 
+struct ImageRectChange {
+    std::uint64_t id = 0;
+    QRectF before;
+    QRectF after;
+};
+
 struct Command {
-    enum class Kind { AddStrokes, RemoveStrokes, MoveStrokes, ReplaceStrokes, InsertPage };
+    enum class Kind { AddStrokes, RemoveStrokes, MoveStrokes, ReplaceStrokes, InsertPage, ResizeImages };
     Kind kind = Kind::AddStrokes;
     int page = 0;
     std::vector<std::pair<std::size_t, Stroke>> strokes;
@@ -17,6 +24,8 @@ struct Command {
     std::vector<std::uint64_t> ids;
     QPointF delta_pt;
     Page inserted_page;
+    std::vector<std::pair<std::size_t, PageImage>> images;
+    std::vector<ImageRectChange> image_rects;
 };
 
 Document apply_command(Document document, const Command& command);
@@ -43,6 +52,8 @@ public:
     void replace_strokes_inplace(int page, std::vector<Stroke> strokes);
     void transform_strokes_inplace(int page, const std::vector<std::uint64_t>& ids, const QTransform& transform);
     void move_strokes_inplace(int page, const std::vector<std::uint64_t>& ids, QPointF delta_pt);
+    std::uint64_t add_image_inplace(int page, PageImage image);
+    void resize_image_inplace(int page, std::uint64_t id, QRectF rect_pt);
     void set_autosave_delay_inplace(int milliseconds);
     Q_INVOKABLE void insertBlankPage(int after_page, int page_template);
     Q_INVOKABLE void undo();
@@ -60,6 +71,8 @@ signals:
     void saveFailed(const QString& message);
 private:
     void record_inplace(Command command);
+    void replace_items_inplace(int page, std::vector<Stroke> strokes, std::vector<ImageRectChange> image_rects);
+    std::vector<std::uint64_t> add_items_inplace(int page, std::vector<Stroke> strokes, std::vector<PageImage> images);
     void announce(const Command& command);
     bool valid_page(int page) const;
 
