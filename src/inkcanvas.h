@@ -11,6 +11,7 @@
 #include <QTimer>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <vector>
 
@@ -58,6 +59,8 @@ struct Selection {
     QPointF offset;
     bool dragging = false;
     QPointF drag_start;
+    int resize_corner = -1;
+    QRectF resize_rect;
 };
 
 struct TouchGesture {
@@ -139,6 +142,9 @@ public:
     Q_INVOKABLE void clearSelection();
     Q_INVOKABLE void fitWidth();
     Q_INVOKABLE void zoomBy(qreal factor, QPointF anchor);
+    Q_INVOKABLE bool pasteImage();
+    int insert_images_inplace(const std::vector<QImage>& images, QPointF item_point);
+    QPointF paste_point() const;
 
 signals:
     void storeChanged();
@@ -167,6 +173,11 @@ protected:
     void touchEvent(QTouchEvent* event) override;
     void touchUngrabEvent() override;
     void wheelEvent(QWheelEvent* event) override;
+    void hoverMoveEvent(QHoverEvent* event) override;
+    void hoverLeaveEvent(QHoverEvent* event) override;
+    void dragEnterEvent(QDragEnterEvent* event) override;
+    void dragMoveEvent(QDragMoveEvent* event) override;
+    void dropEvent(QDropEvent* event) override;
     void releaseResources() override;
 
 private:
@@ -196,6 +207,13 @@ private:
     void drag_extend_inplace(QPointF page_point);
     void drag_commit_inplace();
     void set_selection_inplace(Selection selection);
+    Selection selection_of(int page, const std::vector<std::uint64_t>& ids) const;
+    std::optional<std::uint64_t> single_selected_image() const;
+    bool resize_press_inplace(int page, QPointF page_point);
+    bool image_tap_inplace(const LassoGesture& lasso);
+    void resize_extend_inplace(QPointF page_point);
+    void resize_commit_inplace();
+    QRectF shown_selection_bounds() const;
     QRectF selection_item_rect() const;
     void refresh_selection_rect_inplace();
 
@@ -219,6 +237,8 @@ private:
 
     void sync_pages_inplace(CanvasNode& root);
     void sync_page_strokes_inplace(CanvasNode& root, int page);
+    void sync_page_images_inplace(CanvasNode& root, int page);
+    void prune_textures_inplace(CanvasNode& root);
     void sync_raster_inplace(CanvasNode& root, int page);
     void sync_live_inplace(CanvasNode& root);
     void upload_live_inplace(CanvasNode& root);
@@ -248,6 +268,7 @@ private:
     LassoGesture m_lasso;
     LassoMode m_lasso_mode = LassoMode::Freeform;
     Selection m_selection;
+    std::optional<QPointF> m_pointer_point;
     QRectF m_selection_rect;
     QTimer m_hold_timer;
     QTimer m_flash_timer;

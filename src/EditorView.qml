@@ -54,6 +54,10 @@ Item {
     function deleteSelection() { canvas.deleteSelection() }
     function duplicateSelection() { canvas.duplicateSelection() }
     function clearSelection() { canvas.clearSelection() }
+    function paste() {
+        if (!canvas.pasteImage())
+            backend.report(qsTr("No image on the clipboard"))
+    }
     function selectLasso() {
         if (tool === 3)
             lassoMode = 1 - lassoMode

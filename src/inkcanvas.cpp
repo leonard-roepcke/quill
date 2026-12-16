@@ -2,6 +2,8 @@
 
 #include "documentstore.h"
 #include "geometry.h"
+#include "imagenodes.h"
+#include "pageimages.h"
 #include "pagetemplate.h"
 #include "pdfengine.h"
 #include "shaperecognition.h"
@@ -123,6 +125,8 @@ struct PageNodes {
     QSGTransformNode* transform = nullptr;
     QSGNode* image_slot = nullptr;
     QSGImageNode* image = nullptr;
+    QSGNode* image_layer = nullptr;
+    ImageLayerKey image_key;
     QSGNode* highlight_layer = nullptr;
     QSGGeometryNode* live_highlight = nullptr;
     QSGNode* fill_layer = nullptr;
@@ -416,6 +420,7 @@ PageNodes make_page_nodes(QQuickWindow* window, const Page& page)
     nodes.image_slot = appended_node(nodes.transform);
     const auto gray = static_cast<int>(template_line_gray * 255);
     nodes.transform->appendChildNode(line_node(template_vertices(page), QColor(gray, gray, gray)));
+    nodes.image_layer = appended_node(nodes.transform);
     nodes.highlight_layer = appended_node(nodes.transform);
     nodes.live_highlight = appended_isolated(nodes.transform, live_node(StrokeKind::Highlighter));
     nodes.fill_layer = appended_node(nodes.transform);
@@ -493,15 +498,6 @@ std::vector<int> selected_indices(const std::vector<Stroke>& strokes, const std:
     return indices;
 }
 
-std::vector<std::uint64_t> existing_ids(const std::vector<Stroke>& strokes, const std::vector<std::uint64_t>& ids)
-{
-    std::vector<std::uint64_t> result;
-    for (const Stroke& stroke : strokes)
-        if (std::find(ids.begin(), ids.end(), stroke.id) != ids.end())
-            result.push_back(stroke.id);
-    return result;
-}
-
 std::vector<QPointF> rect_corners(const QRectF& rect)
 {
     return {rect.topLeft(), rect.topRight(), rect.bottomRight(), rect.bottomLeft()};
@@ -570,6 +566,7 @@ public:
         appendChildNode(overlay);
         selection_shift = new QSGTransformNode;
         overlay->appendChildNode(selection_shift);
+        selection_images = appended_node(selection_shift);
         selection_highlight = appended_isolated(selection_shift, colored_node(StrokeKind::Highlighter));
         selection_fill = appended_isolated(selection_shift, colored_node(StrokeKind::Fill));
         selection_pen = appended_isolated(selection_shift, colored_node(StrokeKind::Pen));
@@ -580,6 +577,9 @@ public:
     QSGNode* pages_layer = nullptr;
     QSGTransformNode* overlay = nullptr;
     QSGTransformNode* selection_shift = nullptr;
+    QSGNode* selection_images = nullptr;
+    ImageTextures image_textures;
+    std::vector<std::uint64_t> overlay_image_ids;
     QSGGeometryNode* selection_highlight = nullptr;
     QSGGeometryNode* selection_fill = nullptr;
     QSGGeometryNode* selection_pen = nullptr;
@@ -601,6 +601,8 @@ InkCanvas::InkCanvas(QQuickItem* parent)
     setFlag(ItemHasContents);
     setAcceptedMouseButtons(Qt::LeftButton);
     setAcceptTouchEvents(true);
+    setAcceptHoverEvents(true);
+    setFlag(ItemAcceptsDrops);
     m_clock.start();
     m_latency.enabled = qEnvironmentVariableIntValue("QUILL_LATENCY") == 1;
     m_latency.clock.start();
@@ -808,12 +810,7 @@ void InkCanvas::duplicateSelection()
         QPointF(duplicate_offset_pt, duplicate_offset_pt));
     if (ids.empty())
         return;
-    const std::vector<Stroke>& strokes = m_store->document().pages[static_cast<std::size_t>(page)].strokes;
-    Selection selection;
-    selection.page = page;
-    selection.ids = existing_ids(strokes, ids);
-    selection.bounds = selection_bounds(strokes, selection.ids);
-    set_selection_inplace(selection);
+    set_selection_inplace(selection_of(page, ids));
 }
 
 void InkCanvas::clearSelection()
@@ -1020,6 +1017,7 @@ void InkCanvas::pointer_press_inplace(QPointF item_point, float pressure, Pointe
     m_flick_timer.stop();
     m_touch = {};
     m_role = role;
+    m_pointer_point = item_point;
     const int page = page_for_point(item_point);
     if (role == PointerRole::Erase || m_tool == Tool::Eraser) {
         erase_begin_inplace(page, page >= 0 ? item_to_page(page, item_point) : QPointF());
@@ -1034,6 +1032,8 @@ void InkCanvas::pointer_press_inplace(QPointF item_point, float pressure, Pointe
         m_hold_timer.start();
         return;
     }
+    if (resize_press_inplace(page, page_point))
+        return;
     if (m_selection.page == page && m_selection.bounds.contains(page_point)) {
         m_selection.dragging = true;
         m_selection.drag_start = page_point;
@@ -1044,6 +1044,7 @@ void InkCanvas::pointer_press_inplace(QPointF item_point, float pressure, Pointe
 
 void InkCanvas::pointer_move_inplace(QPointF item_point, float pressure)
 {
+    m_pointer_point = item_point;
     if (m_live.active) {
         stroke_extend_inplace(item_to_page(m_live.page, item_point), pressure);
         hold_track_inplace(item_point);
@@ -1258,30 +1259,35 @@ void InkCanvas::lasso_commit_inplace()
     ++m_overlay_generation;
     update();
     const std::size_t needed = lasso.mode == LassoMode::Rectangle ? 2 : 3;
-    if (!m_store || lasso.points.size() < needed)
+    if (image_tap_inplace(lasso) || !m_store || lasso.points.size() < needed)
         return;
-    const std::vector<Stroke>& strokes = m_store->document().pages[static_cast<std::size_t>(lasso.page)].strokes;
-    const QPolygonF polygon(QList<QPointF>(lasso.points.begin(), lasso.points.end()));
+    const Page& model = m_store->document().pages[static_cast<std::size_t>(lasso.page)];
+    const std::vector<QPointF> outline = lasso_outline(lasso);
+    const QPolygonF polygon(QList<QPointF>(outline.begin(), outline.end()));
     const std::vector<std::uint64_t> ids = lasso.mode == LassoMode::Rectangle
-        ? strokes_in_rect(strokes, QRectF(lasso.points.front(), lasso.points.back()).normalized(), 0.5)
-        : strokes_in_lasso(strokes, polygon);
-    if (ids.empty())
-        return;
-    Selection selection;
-    selection.page = lasso.page;
-    selection.ids = ids;
-    selection.bounds = selection_bounds(strokes, ids);
-    set_selection_inplace(selection);
+        ? strokes_in_rect(model.strokes, QRectF(lasso.points.front(), lasso.points.back()).normalized(), 0.5)
+        : strokes_in_lasso(model.strokes, polygon);
+    const Selection selection = selection_of(lasso.page, merged_ids(ids, images_in_polygon(model.images, polygon)));
+    if (selection.page >= 0)
+        set_selection_inplace(selection);
 }
 
 void InkCanvas::drag_extend_inplace(QPointF page_point)
 {
+    if (m_selection.resize_corner >= 0) {
+        resize_extend_inplace(page_point);
+        return;
+    }
     m_selection.offset = page_point - m_selection.drag_start;
     refresh_selection_rect_inplace();
 }
 
 void InkCanvas::drag_commit_inplace()
 {
+    if (m_selection.resize_corner >= 0) {
+        resize_commit_inplace();
+        return;
+    }
     const QPointF offset = m_selection.offset;
     m_selection.dragging = false;
     m_selection.offset = QPointF();
@@ -1313,7 +1319,7 @@ QRectF InkCanvas::selection_item_rect() const
     const int page = m_selection.page;
     if (page < 0 || page >= static_cast<int>(m_layout.rects.size()))
         return {};
-    const QRectF bounds = m_selection.bounds.translated(m_selection.offset);
+    const QRectF bounds = shown_selection_bounds().translated(m_selection.offset);
     const QPointF top_left = page_to_content(m_layout, page, m_zoom, bounds.topLeft()) - m_origin;
     return QRectF(top_left, bounds.size() * m_zoom)
         .adjusted(-selection_pad_px, -selection_pad_px, selection_pad_px, selection_pad_px);
@@ -1471,14 +1477,11 @@ void InkCanvas::page_changed_inplace(int page)
     update();
     if (page != m_selection.page || m_selection.dragging || !m_store)
         return;
-    const std::vector<Stroke>& strokes = m_store->document().pages[static_cast<std::size_t>(page)].strokes;
-    Selection selection = m_selection;
-    selection.ids = existing_ids(strokes, selection.ids);
-    if (selection.ids.empty()) {
+    const Selection selection = selection_of(page, m_selection.ids);
+    if (selection.page < 0) {
         clearSelection();
         return;
     }
-    selection.bounds = selection_bounds(strokes, selection.ids);
     set_selection_inplace(selection);
 }
 
@@ -1582,6 +1585,7 @@ QSGNode* InkCanvas::updatePaintNode(QSGNode* old_node, UpdatePaintNodeData*)
     sync_pages_inplace(*root);
     sync_live_inplace(*root);
     sync_overlay_inplace(*root);
+    prune_textures_inplace(*root);
     return root;
 }
 
@@ -1601,6 +1605,10 @@ void InkCanvas::sync_pages_inplace(CanvasNode& root)
         m_rasters.erase(it->first);
         it = root.pages.erase(it);
     }
+    if (reset) {
+        root.image_textures.by_id.clear();
+        root.overlay_generation = m_overlay_generation + 1;
+    }
     if (count != static_cast<int>(m_layout.rects.size()))
         return;
     for (int page = std::max(0, first - 1); page <= std::min(last + 1, count - 1); ++page) {
@@ -1614,8 +1622,10 @@ void InkCanvas::sync_pages_inplace(CanvasNode& root)
     for (auto& [page, nodes] : root.pages) {
         set_matrix_inplace(nodes.transform, page_matrix(m_layout, page, m_zoom));
         sync_raster_inplace(root, page);
-        if (!nodes.built || m_dirty_pages.contains(page))
+        if (!nodes.built || m_dirty_pages.contains(page)) {
             sync_page_strokes_inplace(root, page);
+            sync_page_images_inplace(root, page);
+        }
         if (!nodes.built || idle)
             nodes.chunk_slots = with_spares(nodes, std::move(nodes.chunk_slots));
     }
@@ -1629,6 +1639,32 @@ void InkCanvas::sync_page_strokes_inplace(CanvasNode& root, int page)
     const std::vector<StrokeChunk> chunks = chunk_strokes(strokes, hidden_ids(page));
     nodes.chunk_slots = synced_slots(nodes, std::move(nodes.chunk_slots), strokes, chunks);
     nodes.built = true;
+}
+
+void InkCanvas::sync_page_images_inplace(CanvasNode& root, int page)
+{
+    PageNodes& nodes = root.pages.at(page);
+    const std::vector<PageImage>& images = m_store->document().pages[static_cast<std::size_t>(page)].images;
+    if (images.empty() && nodes.image_key.empty())
+        return;
+    const std::vector<PageImage> shown = images_without(images, hidden_ids(page));
+    ImageLayerKey key = image_layer_key(shown);
+    if (key == nodes.image_key)
+        return;
+    ensure_textures_inplace(root.image_textures, window(), shown);
+    fill_image_layer_inplace(nodes.image_layer, window(), root.image_textures, shown);
+    nodes.image_key = std::move(key);
+}
+
+void InkCanvas::prune_textures_inplace(CanvasNode& root)
+{
+    if (root.image_textures.by_id.empty() || pointer_active())
+        return;
+    std::set<std::uint64_t> keep(root.overlay_image_ids.begin(), root.overlay_image_ids.end());
+    for (const auto& [page, nodes] : root.pages)
+        for (const auto& entry : nodes.image_key)
+            keep.insert(entry.first);
+    ::prune_textures_inplace(root.image_textures, keep);
 }
 
 void InkCanvas::sync_raster_inplace(CanvasNode& root, int page)
@@ -1717,12 +1753,23 @@ void InkCanvas::sync_overlay_inplace(CanvasNode& root)
     const bool selected = valid && m_selection.page >= 0;
     ChunkVertices vertices;
     std::vector<InkVertex> frame;
+    std::vector<PageImage> images;
     if (selected) {
-        const std::vector<Stroke>& strokes = m_store->document().pages[static_cast<std::size_t>(page)].strokes;
-        vertices = chunk_vertices(strokes, selected_indices(strokes, m_selection.ids));
+        const Page& model = m_store->document().pages[static_cast<std::size_t>(page)];
+        vertices = chunk_vertices(model.strokes, selected_indices(model.strokes, m_selection.ids));
+        images = images_with(model.images, m_selection.ids);
+        const QRectF bounds = shown_selection_bounds();
         const double pad = 4.0 / m_zoom;
-        frame = dashed_lines(rect_corners(m_selection.bounds.adjusted(-pad, -pad, pad, pad)), dash, true);
+        frame = dashed_lines(rect_corners(bounds.adjusted(-pad, -pad, pad, pad)), dash, true);
+        if (const std::optional<std::uint64_t> single = single_selected_image()) {
+            images = with_image_rect(std::move(images), *single, bounds);
+            const std::vector<InkVertex> handles = handle_squares(bounds, 4.0 / m_zoom);
+            frame.insert(frame.end(), handles.begin(), handles.end());
+        }
     }
+    ensure_textures_inplace(root.image_textures, window(), images);
+    fill_image_layer_inplace(root.selection_images, window(), root.image_textures, images);
+    root.overlay_image_ids = image_ids(images);
     set_geometry_inplace(root.selection_highlight, colored_geometry(vertices.highlight));
     set_geometry_inplace(root.selection_fill, colored_geometry(vertices.fill));
     set_geometry_inplace(root.selection_pen, colored_geometry(vertices.pen));

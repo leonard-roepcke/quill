@@ -1,5 +1,7 @@
 #include "documentstore.h"
 
+#include "imagecommands.h"
+#include "pageimages.h"
 #include "storage.h"
 #include <algorithm>
 
@@ -97,6 +99,7 @@ std::vector<Stroke> forward_strokes(std::vector<Stroke> strokes, const Command& 
     case Kind::MoveStrokes:
         return shift_strokes(std::move(strokes), command.ids, command.delta_pt);
     case Kind::InsertPage:
+    case Kind::ResizeImages:
         break;
     }
     return strokes;
@@ -113,6 +116,7 @@ std::vector<Stroke> backward_strokes(std::vector<Stroke> strokes, const Command&
     case Kind::MoveStrokes:
         return shift_strokes(std::move(strokes), command.ids, -command.delta_pt);
     case Kind::InsertPage:
+    case Kind::ResizeImages:
         break;
     }
     return strokes;
@@ -138,7 +142,7 @@ Document apply_command(Document document, const Command& command)
 {
     if (command.kind == Command::Kind::InsertPage)
         return insert_page(std::move(document), command.page, command.inserted_page);
-    return transform_page_strokes(std::move(document), command.page,
+    return transform_page_strokes(images_applied(std::move(document), command), command.page,
         [&command](std::vector<Stroke> strokes) { return forward_strokes(std::move(strokes), command); });
 }
 
@@ -146,7 +150,7 @@ Document revert_command(Document document, const Command& command)
 {
     if (command.kind == Command::Kind::InsertPage)
         return erase_page(std::move(document), command.page);
-    return transform_page_strokes(std::move(document), command.page,
+    return transform_page_strokes(images_reverted(std::move(document), command), command.page,
         [&command](std::vector<Stroke> strokes) { return backward_strokes(std::move(strokes), command); });
 }
 
@@ -250,10 +254,16 @@ std::uint64_t DocumentStore::add_stroke_inplace(int page, Stroke stroke)
 
 std::vector<std::uint64_t> DocumentStore::add_strokes_inplace(int page, std::vector<Stroke> strokes)
 {
+    return add_items_inplace(page, std::move(strokes), {});
+}
+
+std::vector<std::uint64_t> DocumentStore::add_items_inplace(int page, std::vector<Stroke> strokes, std::vector<PageImage> images)
+{
     std::erase_if(strokes, [](const Stroke& stroke) { return stroke.points.empty(); });
-    if (!valid_page(page) || strokes.empty())
+    std::erase_if(images, [](const PageImage& image) { return image.png.isEmpty() || image.rect_pt.isEmpty(); });
+    if (!valid_page(page) || (strokes.empty() && images.empty()))
         return {};
-    const std::size_t base = m_document.pages[static_cast<std::size_t>(page)].strokes.size();
+    const Page& target = m_document.pages[static_cast<std::size_t>(page)];
     Command command;
     command.kind = Command::Kind::AddStrokes;
     command.page = page;
@@ -261,10 +271,35 @@ std::vector<std::uint64_t> DocumentStore::add_strokes_inplace(int page, std::vec
     for (auto& stroke : strokes) {
         stroke.id = m_document.next_stroke_id++;
         ids.push_back(stroke.id);
-        command.strokes.emplace_back(base + command.strokes.size(), std::move(stroke));
+        command.strokes.emplace_back(target.strokes.size() + command.strokes.size(), std::move(stroke));
+    }
+    for (auto& image : images) {
+        image.id = m_document.next_stroke_id++;
+        ids.push_back(image.id);
+        command.images.emplace_back(target.images.size() + command.images.size(), std::move(image));
     }
     record_inplace(std::move(command));
     return ids;
+}
+
+std::uint64_t DocumentStore::add_image_inplace(int page, PageImage image)
+{
+    const std::vector<std::uint64_t> ids = add_items_inplace(page, {}, {std::move(image)});
+    return ids.empty() ? 0 : ids.front();
+}
+
+void DocumentStore::resize_image_inplace(int page, std::uint64_t id, QRectF rect_pt)
+{
+    if (!valid_page(page) || rect_pt.isEmpty())
+        return;
+    const auto entries = indexed_images(m_document.pages[static_cast<std::size_t>(page)].images, {id});
+    if (entries.empty() || entries.front().second.rect_pt == rect_pt)
+        return;
+    Command command;
+    command.kind = Command::Kind::ResizeImages;
+    command.page = page;
+    command.image_rects.push_back({id, entries.front().second.rect_pt, rect_pt});
+    record_inplace(std::move(command));
 }
 
 std::vector<std::uint64_t> DocumentStore::duplicate_strokes_inplace(int page, const std::vector<std::uint64_t>& ids,
@@ -272,8 +307,10 @@ std::vector<std::uint64_t> DocumentStore::duplicate_strokes_inplace(int page, co
 {
     if (!valid_page(page))
         return {};
-    const auto& strokes = m_document.pages[static_cast<std::size_t>(page)].strokes;
-    return add_strokes_inplace(page, shifted_copies(strokes, ids, offset_pt));
+    const Page& source = m_document.pages[static_cast<std::size_t>(page)];
+    std::vector<PageImage> image_copies = images_with(source.images, ids);
+    image_copies = shift_images(std::move(image_copies), image_ids(image_copies), offset_pt);
+    return add_items_inplace(page, shifted_copies(source.strokes, ids, offset_pt), std::move(image_copies));
 }
 
 void DocumentStore::remove_strokes_inplace(int page, const std::vector<std::uint64_t>& ids)
@@ -281,12 +318,14 @@ void DocumentStore::remove_strokes_inplace(int page, const std::vector<std::uint
     if (!valid_page(page))
         return;
     auto entries = indexed_strokes(m_document.pages[static_cast<std::size_t>(page)].strokes, ids);
-    if (entries.empty())
+    auto image_entries = indexed_images(m_document.pages[static_cast<std::size_t>(page)].images, ids);
+    if (entries.empty() && image_entries.empty())
         return;
     Command command;
     command.kind = Command::Kind::RemoveStrokes;
     command.page = page;
     command.strokes = std::move(entries);
+    command.images = std::move(image_entries);
     record_inplace(std::move(command));
 }
 
@@ -295,12 +334,15 @@ void DocumentStore::move_strokes_inplace(int page, const std::vector<std::uint64
     if (!valid_page(page) || delta_pt.isNull())
         return;
     const auto entries = indexed_strokes(m_document.pages[static_cast<std::size_t>(page)].strokes, ids);
-    if (entries.empty())
+    const auto image_entries = indexed_images(m_document.pages[static_cast<std::size_t>(page)].images, ids);
+    if (entries.empty() && image_entries.empty())
         return;
     Command command;
     command.kind = Command::Kind::MoveStrokes;
     command.page = page;
     command.ids = ids_of(entries);
+    for (const auto& entry : image_entries)
+        command.ids.push_back(entry.second.id);
     command.delta_pt = delta_pt;
     record_inplace(std::move(command));
 }
