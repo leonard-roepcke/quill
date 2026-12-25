@@ -4,15 +4,26 @@ Item {
     id: toast
     property string message: ""
     property string shown: ""
-    readonly property bool active: message.length > 0
+    property bool expired: false
+    readonly property bool active: message.length > 0 && !expired
     anchors.horizontalCenter: parent.horizontalCenter
     anchors.bottom: parent.bottom
     anchors.bottomMargin: Mn.s5 - (active ? 0 : Mn.s2)
     width: Math.min(row.implicitWidth + Mn.s4 + Mn.s4, parent.width - 2 * Mn.s4)
-    height: Math.max(Mn.controlH, label.implicitHeight + 2 * Mn.s3)
+    height: Mn.eink ? label.implicitHeight + 2 * Mn.s2 : Math.max(Mn.controlH, label.implicitHeight + 2 * Mn.s3)
     opacity: active ? 1 : 0
     visible: opacity > 0
-    onMessageChanged: if (message.length > 0) shown = message
+    onMessageChanged: {
+        expired = false
+        if (message.length > 0)
+            shown = message
+    }
+
+    Timer {
+        interval: 1800
+        running: Mn.eink && toast.active
+        onTriggered: toast.expired = true
+    }
 
     Behavior on opacity { NumberAnimation { duration: toast.active ? Mn.med : Mn.fast; easing.type: Easing.Bezier; easing.bezierCurve: Mn.ease } }
     Behavior on anchors.bottomMargin { NumberAnimation { duration: Mn.med; easing.type: Easing.Bezier; easing.bezierCurve: Mn.ease } }
@@ -39,7 +50,7 @@ Item {
                 height: Mn.s2
                 radius: Mn.s1
                 color: Mn.bg
-                opacity: 0.6
+                opacity: Mn.eink ? 1 : 0.6
             }
             Text {
                 id: label

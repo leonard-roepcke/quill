@@ -8,7 +8,7 @@ MnPopup {
     readonly property Item windowContent: anchorItem && anchorItem.Window.window ? anchorItem.Window.window.contentItem : null
     parent: windowContent
     x: parent ? Math.round((parent.width - width) / 2) : 0
-    y: parent ? Math.round((parent.height - height) / 3) : 0
+    y: parent ? Math.max(0, Math.round((parent.height - Mn.keyboardInset - height) / 3)) : 0
     width: parent ? Math.min(480, parent.width - 2 * Mn.s4) : 480
     padding: Mn.s5
     modal: true
@@ -56,7 +56,7 @@ MnPopup {
             font.pixelSize: Mn.fsSm
             selectByMouse: true
             placeholderText: syncFolder.defaultFolder
-            placeholderTextColor: Mn.muted
+            placeholderTextColor: Mn.placeholder
             background: Rectangle {
                 radius: Mn.rSm
                 color: Mn.surface2

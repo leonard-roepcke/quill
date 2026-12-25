@@ -30,6 +30,16 @@
         <file alias="SyncSettings.qml">SyncSettings.qml</file>
         <file alias="OverflowButton.qml">OverflowButton.qml</file>
         <file alias="FolderBar.qml">FolderBar.qml</file>
+        <file alias="TouchToolbar.qml">TouchToolbar.qml</file>
+        <file alias="TouchMenu.qml">TouchMenu.qml</file>
+        <file alias="TouchTabStrip.qml">TouchTabStrip.qml</file>
+        <file alias="TouchHelp.qml">TouchHelp.qml</file>
+        <file alias="TabShortcuts.qml">TabShortcuts.qml</file>
+        <file alias="PopupLoader.qml">PopupLoader.qml</file>
+        <file alias="MnScrollBar.qml">MnScrollBar.qml</file>
+        <file alias="ColorGrid.qml">ColorGrid.qml</file>
+        <file alias="ColorNames.qml">ColorNames.qml</file>
+        <file alias="Icons.qml">Icons.qml</file>
         <file alias="fonts/Outfit-Regular.ttf">fonts/Outfit-Regular.ttf</file>
         <file alias="fonts/Outfit-Medium.ttf">fonts/Outfit-Medium.ttf</file>
         <file alias="fonts/Outfit-SemiBold.ttf">fonts/Outfit-SemiBold.ttf</file>

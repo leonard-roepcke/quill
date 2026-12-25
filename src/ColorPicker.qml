@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 
-ColumnLayout {
+GridLayout {
     id: picker
     property real hue: 0.6
     property real saturation: 0.8
@@ -12,7 +12,8 @@ ColumnLayout {
     readonly property int knob: 28
     signal picked(string value)
 
-    spacing: Mn.s3
+    columns: 1
+    rowSpacing: Mn.s3
     implicitWidth: 236
 
     function load(color) {
@@ -36,6 +37,8 @@ ColumnLayout {
 
     Rectangle {
         id: square
+        Layout.row: 1
+        visible: !Mn.eink
         Layout.fillWidth: true
         Layout.preferredHeight: 168
         radius: Mn.rSm
@@ -80,6 +83,8 @@ ColumnLayout {
 
     Rectangle {
         id: hueBar
+        Layout.row: 2
+        visible: !Mn.eink
         Layout.fillWidth: true
         Layout.preferredHeight: 28
         radius: height / 2
@@ -112,7 +117,19 @@ ColumnLayout {
         }
     }
 
+    Loader {
+        Layout.row: 3
+        Layout.fillWidth: true
+        active: Mn.eink
+        visible: active
+        sourceComponent: ColorGrid {
+            current: picker.current
+            onPicked: value => picker.picked(value)
+        }
+    }
+
     RowLayout {
+        Layout.row: Mn.touch ? 0 : 4
         Layout.fillWidth: true
         spacing: Mn.s2
 
@@ -122,7 +139,7 @@ ColumnLayout {
             radius: Mn.rSm
             color: picker.current
             border.width: Mn.border
-            border.color: Qt.rgba(Mn.ink.r, Mn.ink.g, Mn.ink.b, 0.22)
+            border.color: Mn.swatchLine
         }
         TextField {
             id: hexField

@@ -9,9 +9,10 @@ AbstractButton {
     implicitWidth: Math.max(220, label.implicitWidth + hintLabel.implicitWidth + 3 * Mn.s4 + 20)
     implicitHeight: Mn.controlH
     focusPolicy: Qt.NoFocus
-    hoverEnabled: true
-    opacity: enabled ? 1 : 0.38
-    readonly property color tint: danger ? Mn.danger : Mn.ink
+    hoverEnabled: Mn.hovers
+    opacity: enabled ? 1 : Mn.disabledOpacity
+    readonly property bool faded: Mn.eink && !enabled
+    readonly property color tint: faded ? Mn.disabled : danger ? Mn.danger : Mn.ink
 
     background: Rectangle {
         radius: Mn.rSm
@@ -28,7 +29,7 @@ AbstractButton {
             height: 20
             visible: row.iconPath.length > 0
             path: row.iconPath
-            color: row.danger ? Mn.danger : Mn.muted
+            color: row.faded ? Mn.disabled : row.danger ? Mn.danger : Mn.muted
         }
         Text {
             id: label

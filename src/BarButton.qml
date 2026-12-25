@@ -9,8 +9,9 @@ AbstractButton {
     implicitWidth: Mn.controlHSm
     implicitHeight: Mn.controlHSm
     focusPolicy: Qt.NoFocus
-    hoverEnabled: true
-    opacity: enabled ? 1 : 0.38
+    hoverEnabled: Mn.hovers
+    opacity: enabled ? 1 : Mn.disabledOpacity
+    Accessible.name: tip
 
     background: Item {
         MnShadow {
@@ -22,7 +23,7 @@ AbstractButton {
         Rectangle {
             anchors.fill: parent
             radius: height / 2
-            color: control.active ? Mn.surface : control.hovered ? Mn.hover : "transparent"
+            color: control.active ? Mn.activeFill : control.hovered ? Mn.hover : "transparent"
             Behavior on color { ColorAnimation { duration: Mn.fast } }
         }
     }
@@ -32,7 +33,7 @@ AbstractButton {
             width: 20
             height: 20
             path: control.iconPath
-            color: control.active ? Mn.accent : control.hovered ? Mn.ink : Mn.muted
+            color: control.active ? Mn.activeInk : control.hovered ? Mn.ink : Mn.eink && !control.enabled ? Mn.disabled : Mn.muted
         }
     }
 

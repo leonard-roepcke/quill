@@ -7,63 +7,66 @@ BarButton {
     required property var editor
     tip: menu.opened ? "" : qsTr("Insert or delete pages (Ctrl+Shift+N)")
     active: menu.opened
-    onClicked: menu.opened ? menu.close() : menu.open()
+    onClicked: menu.toggle()
 
-    MnPopup {
+    PopupLoader {
         id: menu
-        property bool deletable: false
-        y: button.height + Mn.s3
-        x: Math.round((button.width - width) / 2)
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
-        onAboutToShow: deletable = backend.store.canDeletePage(button.editor.currentPage)
+        sourceComponent: MnPopup {
+            id: popup
+            parent: button
+            property bool deletable: false
+            y: button.height + Mn.s3
+            x: Math.round((button.width - width) / 2)
+            onAboutToShow: deletable = backend.store.canDeletePage(button.editor.currentPage)
 
-        contentItem: ColumnLayout {
-            spacing: Mn.s2
-
-            Text {
-                Layout.leftMargin: Mn.s1
-                text: qsTr("Insert after page %1").arg(button.editor.currentPage + 1)
-                color: Mn.muted
-                font.family: Mn.fontSans
-                font.pixelSize: Mn.fsXs
-                font.weight: Mn.weightMedium
-            }
-
-            Row {
+            contentItem: ColumnLayout {
                 spacing: Mn.s2
-                Repeater {
-                    model: [qsTr("Blank"), qsTr("Lined"), qsTr("Grid"), qsTr("Dotted")]
-                    TemplateTile {
-                        required property string modelData
-                        required property int index
-                        title: modelData
-                        template: index
-                        active: button.editor.insertTemplate === index
-                        onClicked: {
-                            button.editor.addPage(index)
-                            menu.close()
+
+                Text {
+                    Layout.leftMargin: Mn.s1
+                    text: qsTr("Insert after page %1").arg(button.editor.currentPage + 1)
+                    color: Mn.muted
+                    font.family: Mn.fontSans
+                    font.pixelSize: Mn.fsXs
+                    font.weight: Mn.weightMedium
+                }
+
+                Row {
+                    spacing: Mn.s2
+                    Repeater {
+                        model: [qsTr("Blank"), qsTr("Lined"), qsTr("Grid"), qsTr("Dotted")]
+                        TemplateTile {
+                            required property string modelData
+                            required property int index
+                            title: modelData
+                            template: index
+                            active: button.editor.insertTemplate === index
+                            onClicked: {
+                                button.editor.addPage(index)
+                                popup.close()
+                            }
                         }
                     }
                 }
-            }
 
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.topMargin: Mn.s1
-                implicitHeight: Mn.border
-                color: Mn.line
-            }
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.topMargin: Mn.s1
+                    implicitHeight: Mn.border
+                    color: Mn.line
+                }
 
-            MenuRow {
-                Layout.fillWidth: true
-                text: qsTr("Delete this page")
-                hint: menu.deletable ? "" : backend.store.pageCount < 2 ? qsTr("Only page") : qsTr("PDF pages stay")
-                iconPath: "M5 7 H19 M10 7 V4 H14 V7 M7 7 L8 20 H16 L17 7 M10 11 V16 M14 11 V16"
-                danger: true
-                enabled: menu.deletable
-                onClicked: {
-                    button.editor.deletePage()
-                    menu.close()
+                MenuRow {
+                    Layout.fillWidth: true
+                    text: qsTr("Delete this page")
+                    hint: popup.deletable ? "" : backend.store.pageCount < 2 ? qsTr("Only page") : qsTr("PDF pages stay")
+                    iconPath: Icons.trash
+                    danger: true
+                    enabled: popup.deletable
+                    onClicked: {
+                        button.editor.deletePage()
+                        popup.close()
+                    }
                 }
             }
         }
@@ -77,7 +80,7 @@ BarButton {
         implicitWidth: 76
         implicitHeight: 104
         focusPolicy: Qt.NoFocus
-        hoverEnabled: true
+        hoverEnabled: Mn.hovers
 
         background: Rectangle {
             radius: Mn.r
@@ -108,7 +111,7 @@ BarButton {
                         width: sheet.width - 10
                         height: 1
                         color: Mn.lineStrong
-                        opacity: 0.7
+                        opacity: Mn.eink ? 1 : 0.7
                     }
                 }
                 Repeater {
@@ -120,7 +123,7 @@ BarButton {
                         width: sheet.width
                         height: 1
                         color: Mn.lineStrong
-                        opacity: 0.5
+                        opacity: Mn.eink ? 1 : 0.5
                     }
                 }
                 Repeater {
@@ -132,7 +135,7 @@ BarButton {
                         width: 1
                         height: sheet.height
                         color: Mn.lineStrong
-                        opacity: 0.5
+                        opacity: Mn.eink ? 1 : 0.5
                     }
                 }
                 Repeater {
@@ -153,7 +156,7 @@ BarButton {
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: Mn.s2
                 text: tile.title
-                color: tile.active ? Mn.accent : Mn.ink
+                color: tile.active ? Mn.activeInk : Mn.ink
                 font.family: Mn.fontSans
                 font.pixelSize: Mn.fsSm
                 font.weight: Mn.weightMedium

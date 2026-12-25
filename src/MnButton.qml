@@ -7,7 +7,7 @@ AbstractButton {
     property bool large: false
     implicitHeight: large ? Mn.controlHLg : Mn.controlH
     implicitWidth: label.implicitWidth + (large ? 56 : 2 * (Mn.s4 + Mn.s1))
-    hoverEnabled: true
+    hoverEnabled: Mn.hovers
     font.family: Mn.fontSans
     font.pixelSize: large ? Mn.fsBase : Mn.fsMd
     font.weight: Mn.weightSemibold

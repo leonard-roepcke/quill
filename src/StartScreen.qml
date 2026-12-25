@@ -5,6 +5,7 @@ import QtQuick.Layouts
 Rectangle {
     id: start
     color: Mn.bg
+    signal helpRequested()
 
     function fileName(path) {
         return path.substring(path.lastIndexOf("/") + 1)
@@ -21,7 +22,8 @@ Rectangle {
         contentHeight: Math.max(height, column.implicitHeight + 2 * Mn.s7)
         boundsBehavior: Flickable.StopAtBounds
         clip: true
-        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+        ScrollBar.vertical: MnScrollBar {}
+        Binding on maximumFlickVelocity { when: Mn.eink; value: 1 }
 
         ColumnLayout {
             id: column
@@ -120,9 +122,19 @@ Rectangle {
                 onSettingsRequested: syncSettings.open()
             }
 
+            MnButton {
+                Layout.topMargin: Mn.s4
+                Layout.alignment: Qt.AlignHCenter
+                visible: Mn.touch
+                secondary: true
+                text: qsTr("Help")
+                onClicked: start.helpRequested()
+            }
+
             Text {
                 Layout.topMargin: Mn.s4
                 Layout.fillWidth: true
+                visible: !Mn.touch
                 horizontalAlignment: Text.AlignHCenter
                 text: qsTr("Press ? for shortcuts")
                 color: Mn.muted
@@ -132,9 +144,9 @@ Rectangle {
         }
     }
 
-    SyncSettings {
+    PopupLoader {
         id: syncSettings
-        anchorItem: start
+        sourceComponent: SyncSettings { anchorItem: start }
     }
 
     component SectionLabel: Text {
@@ -149,7 +161,7 @@ Rectangle {
         property string title: ""
         property int template: 0
         implicitHeight: 148
-        hoverEnabled: true
+        hoverEnabled: Mn.hovers
 
         background: Rectangle {
             radius: Mn.r
@@ -198,7 +210,7 @@ Rectangle {
                 width: page.width - 2 * Mn.s2
                 height: 1
                 color: Mn.lineStrong
-                opacity: 0.6
+                opacity: Mn.eink ? 1 : 0.6
             }
         }
         Repeater {
@@ -210,7 +222,7 @@ Rectangle {
                 width: page.width
                 height: 1
                 color: Mn.lineStrong
-                opacity: 0.45
+                opacity: Mn.eink ? 1 : 0.45
             }
         }
         Repeater {
@@ -222,7 +234,7 @@ Rectangle {
                 width: 1
                 height: page.height
                 color: Mn.lineStrong
-                opacity: 0.45
+                opacity: Mn.eink ? 1 : 0.45
             }
         }
         Repeater {
@@ -246,7 +258,7 @@ Rectangle {
         property bool first: false
         property bool last: false
         implicitHeight: Math.max(60, texts.implicitHeight + 2 * Mn.s3)
-        hoverEnabled: true
+        hoverEnabled: Mn.hovers
 
         background: Item {
             Rectangle {
