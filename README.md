@@ -46,6 +46,10 @@ Headless commands need no display, exit 0 or 1 and print errors on stderr.
 bin/build     # build/quill
 bin/test      # Qt Test suites, offscreen
 bin/install   # makepkg -fsi, adds Quill to the app launcher
+
+bin/setup-android     # Qt for Android, NDK and MuPDF, once
+bin/build-android     # build/quill-arm64-v8a.apk
+bin/install-android   # onto the connected tablet, USB debugging on
 ```
 
 Needs `qt6-base`, `qt6-declarative`, `qt6-wayland` and `libmupdf`. Set `QUILL_LATENCY=1` to log input-to-frame latency.
