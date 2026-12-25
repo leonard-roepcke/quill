@@ -8,10 +8,13 @@ ToolTip {
     x: parent ? (parent.width - width) / 2 : 0
     y: parent ? parent.height + Mn.s2 : 0
     margins: Mn.s2
-    enter: Transition {
+    enter: Mn.eink ? null : fadeIn
+    exit: Mn.eink ? null : fadeOut
+
+    readonly property Transition fadeIn: Transition {
         NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Mn.fast }
     }
-    exit: Transition {
+    readonly property Transition fadeOut: Transition {
         NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Mn.fast }
     }
     background: Rectangle {

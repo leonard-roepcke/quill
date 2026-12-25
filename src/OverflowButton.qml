@@ -4,10 +4,10 @@ import QtQuick.Layouts
 
 BarButton {
     id: button
-    iconPath: "M5 12 H5.01 M12 12 H12.01 M19 12 H19.01"
+    iconPath: Icons.more
     tip: menu.opened ? "" : qsTr("More")
     active: menu.opened
-    onClicked: menu.opened ? menu.close() : menu.open()
+    onClicked: menu.toggle()
 
     Rectangle {
         anchors.right: parent.right
@@ -27,41 +27,44 @@ BarButton {
         visible: false
     }
 
-    MnPopup {
+    PopupLoader {
         id: menu
-        y: button.height + Mn.s3
-        x: Math.round(button.width - width + Mn.s3)
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+        sourceComponent: MnPopup {
+            id: popup
+            parent: button
+            y: button.height + Mn.s3
+            x: Math.round(button.width - width + Mn.s3)
 
-        contentItem: ColumnLayout {
-            spacing: Mn.s1
-            SyncIndicator {
-                Layout.margins: Mn.s3
-            }
-            MenuRow {
-                Layout.fillWidth: true
-                visible: syncFolder.isGit
-                text: qsTr("Sync now")
-                iconPath: "M4 12 A8 8 0 0 1 18 7 M18 3 V7 H14 M20 12 A8 8 0 0 1 6 17 M6 21 V17 H10"
-                onClicked: {
-                    syncFolder.syncNow()
-                    menu.close()
+            contentItem: ColumnLayout {
+                spacing: Mn.s1
+                SyncIndicator {
+                    Layout.margins: Mn.s3
                 }
-            }
-            MenuRow {
-                Layout.fillWidth: true
-                text: qsTr("Notes folder…")
-                iconPath: "M3 7 V19 H21 V9 H12 L10 7 Z"
-                onClicked: {
-                    menu.close()
-                    settings.open()
+                MenuRow {
+                    Layout.fillWidth: true
+                    visible: syncFolder.isGit
+                    text: qsTr("Sync now")
+                    iconPath: Icons.sync
+                    onClicked: {
+                        syncFolder.syncNow()
+                        popup.close()
+                    }
+                }
+                MenuRow {
+                    Layout.fillWidth: true
+                    text: qsTr("Notes folder…")
+                    iconPath: Icons.folder
+                    onClicked: {
+                        popup.close()
+                        settings.open()
+                    }
                 }
             }
         }
     }
 
-    SyncSettings {
+    PopupLoader {
         id: settings
-        anchorItem: button
+        sourceComponent: SyncSettings { anchorItem: button }
     }
 }

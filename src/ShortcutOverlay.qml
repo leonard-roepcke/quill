@@ -6,6 +6,11 @@ Rectangle {
     color: Mn.backdrop
     signal dismissed()
 
+    function close() { dismissed() }
+
+    onVisibleChanged: visible ? Mn.track(overlay) : Mn.untrack(overlay)
+    Component.onDestruction: Mn.untrack(overlay)
+
     readonly property var rows: [
         ["P / H / E / L", qsTr("Pen, highlighter, eraser, lasso")],
         ["K", qsTr("Laser pointer")],
@@ -29,7 +34,7 @@ Rectangle {
         ["Q / Ctrl+Q", qsTr("Quit")]
     ]
 
-    opacity: visible ? 1 : 0
+    opacity: visible || Mn.eink ? 1 : 0
     Behavior on opacity { NumberAnimation { duration: Mn.med; easing.type: Easing.Bezier; easing.bezierCurve: Mn.ease } }
 
     MouseArea {
@@ -45,12 +50,12 @@ Rectangle {
     Rectangle {
         id: box
         anchors.centerIn: parent
-        anchors.verticalCenterOffset: overlay.visible ? 0 : Mn.s2
+        anchors.verticalCenterOffset: overlay.visible || Mn.eink ? 0 : Mn.s2
         width: Math.min(content.implicitWidth + 2 * 28, overlay.width - 2 * Mn.s4)
         height: content.implicitHeight + 2 * 28
         radius: Mn.rLg
         color: Mn.surface
-        border.width: Mn.border
+        border.width: Mn.borderPopup
         border.color: Mn.line
         Behavior on anchors.verticalCenterOffset { NumberAnimation { duration: Mn.med; easing.type: Easing.Bezier; easing.bezierCurve: Mn.ease } }
 

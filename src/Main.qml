@@ -12,6 +12,7 @@ ApplicationWindow {
     color: Mn.bg
     font.family: Mn.fontSans
     font.pixelSize: Mn.fsMd
+    font.weight: Mn.weightRegular
     palette.window: Mn.bg
     palette.windowText: Mn.ink
     palette.base: Mn.surface
@@ -24,14 +25,64 @@ ApplicationWindow {
     palette.dark: Mn.lineStrong
 
     property bool helpVisible: false
-    readonly property bool editing: backend.hasDocument
+    property bool helpKeys: false
+    readonly property bool editing: backend.hasDocument && editor !== null
     readonly property Item editor: pages.currentEditor
+    readonly property bool selecting: editing && (editor?.hasSelection ?? false)
+    readonly property bool canGoBack: Mn.openPopups.length > 0 || editing
 
-    Shortcut { sequences: ["?", "Shift+?"]; context: Qt.ApplicationShortcut; onActivated: win.helpVisible = !win.helpVisible }
+    function showHelp(keys) {
+        helpKeys = keys
+        helpVisible = true
+    }
+
+    function goBack() {
+        if (Mn.openPopups.length > 0)
+            Mn.openPopups[Mn.openPopups.length - 1].close()
+        else if (selecting)
+            editor.clearSelection()
+        else if (editing)
+            backend.closeDocument()
+    }
+
+    function saveEverything() {
+        tabs.flushAll()
+        tabs.saveSession()
+    }
+
+    onClosing: close => {
+        if (!Mn.android)
+            return
+        close.accepted = !canGoBack
+        saveEverything()
+        goBack()
+    }
+
+    Connections {
+        target: Qt.application
+        enabled: Mn.touch
+        function onStateChanged() {
+            if (Qt.application.state !== Qt.ApplicationActive)
+                win.saveEverything()
+        }
+    }
+
+    Binding {
+        target: Mn
+        property: "keyboardInset"
+        when: Mn.touch
+        value: Qt.inputMethod.visible ? platform.keyboardInset(Qt.inputMethod.keyboardRectangle, win.height, win.Screen.devicePixelRatio) : 0
+    }
+
+    TabShortcuts {}
+    Shortcut { sequence: "Back"; context: Qt.ApplicationShortcut; enabled: Mn.touch && win.canGoBack; onActivated: win.goBack(); onActivatedAmbiguously: win.goBack() }
+
+    Shortcut { sequences: ["?", "Shift+?"]; context: Qt.ApplicationShortcut; onActivated: win.helpVisible ? win.helpVisible = false : win.showHelp(true) }
     Shortcut { sequences: ["Q", StandardKey.Quit, "Ctrl+Q"]; context: Qt.ApplicationShortcut; onActivated: Qt.quit() }
-    Shortcut { sequence: "Esc"; context: Qt.ApplicationShortcut; enabled: win.helpVisible; onActivated: win.helpVisible = false }
-    Shortcut { sequence: "Esc"; context: Qt.ApplicationShortcut; enabled: !win.helpVisible && win.editing && editor.hasSelection; onActivated: editor.clearSelection() }
-    Shortcut { sequence: "Ctrl+D"; context: Qt.ApplicationShortcut; enabled: win.editing && editor.hasSelection; onActivated: editor.duplicateSelection() }
+    Shortcut { sequence: "Esc"; context: Qt.ApplicationShortcut; enabled: win.helpVisible && !Mn.touch; onActivated: win.helpVisible = false }
+    Shortcut { sequence: "Esc"; context: Qt.ApplicationShortcut; enabled: Mn.touch && Mn.openPopups.length > 0; onActivated: win.goBack(); onActivatedAmbiguously: win.goBack() }
+    Shortcut { sequence: "Esc"; context: Qt.ApplicationShortcut; enabled: !win.helpVisible && win.selecting && (!Mn.touch || Mn.openPopups.length === 0); onActivated: editor.clearSelection() }
+    Shortcut { sequence: "Ctrl+D"; context: Qt.ApplicationShortcut; enabled: win.selecting; onActivated: editor.duplicateSelection() }
     Shortcut { sequences: [StandardKey.Open]; context: Qt.ApplicationShortcut; onActivated: backend.openPicker() }
     Shortcut { sequence: "Ctrl+Shift+N"; context: Qt.ApplicationShortcut; enabled: win.editing; onActivated: editor.addPage(editor.insertTemplate) }
 
@@ -59,12 +110,23 @@ ApplicationWindow {
         LayoutMirroring.enabled: Qt.application.layoutDirection === Qt.RightToLeft
         LayoutMirroring.childrenInherit: true
 
-        TabStrip {
+        Loader {
             id: strip
             z: 1
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
+            sourceComponent: Mn.touch ? touchStrip : tabStrip
+        }
+
+        Component {
+            id: tabStrip
+            TabStrip {}
+        }
+
+        Component {
+            id: touchStrip
+            TouchTabStrip {}
         }
 
         TabPages {
@@ -74,16 +136,46 @@ ApplicationWindow {
             anchors.right: parent.right
             anchors.top: strip.bottom
             anchors.bottom: parent.bottom
+            onHelpRequested: win.showHelp(false)
         }
 
         Toast {
             message: backend.statusMessage
         }
 
-        ShortcutOverlay {
+        Loader {
+            readonly property bool wanted: fileBrowser !== null && fileBrowser.active
             anchors.fill: parent
-            visible: win.helpVisible
-            onDismissed: win.helpVisible = false
+            z: 10
+            active: false
+            onWantedChanged: active = active || wanted
+            sourceComponent: FileBrowser {}
         }
+
+        HelpLoader {
+            shown: win.helpVisible && (win.helpKeys || !Mn.touch)
+            sourceComponent: ShortcutOverlay {
+                visible: false
+                onDismissed: win.helpVisible = false
+            }
+        }
+
+        HelpLoader {
+            shown: win.helpVisible && !win.helpKeys && Mn.touch
+            sourceComponent: TouchHelp {
+                visible: false
+                onDismissed: win.helpVisible = false
+                onKeysRequested: win.helpKeys = true
+            }
+        }
+    }
+
+    component HelpLoader: Loader {
+        id: helpLoader
+        property bool shown: false
+        anchors.fill: parent
+        active: false
+        onShownChanged: active = active || shown
+        onLoaded: item.visible = Qt.binding(() => helpLoader.shown)
     }
 }

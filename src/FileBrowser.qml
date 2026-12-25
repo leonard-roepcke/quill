@@ -16,18 +16,18 @@ Rectangle {
         list.contentY = Math.max(0, Math.min(last, list.contentY + direction * page))
     }
 
-    onVisibleChanged: {
+    function begin() {
         namingFolder = false
-        if (!visible)
+        if (!visible) {
+            Mn.untrack(browser)
             return
+        }
+        Mn.track(browser)
         nameField.text = fileBrowser.fileName
         forceActiveFocus()
     }
 
-    Keys.onPressed: event => {
-        if (event.key !== Qt.Key_Escape && event.key !== Qt.Key_Back)
-            return
-        event.accepted = true
+    function close() {
         if (fileBrowser.overwriting)
             fileBrowser.declineOverwrite()
         else if (namingFolder)
@@ -36,9 +36,20 @@ Rectangle {
             fileBrowser.cancel()
     }
 
+    onVisibleChanged: begin()
+    Component.onCompleted: begin()
+    Component.onDestruction: Mn.untrack(browser)
+
+    Keys.onPressed: event => {
+        if (event.key !== Qt.Key_Escape && event.key !== Qt.Key_Back)
+            return
+        event.accepted = true
+        close()
+    }
+
     MouseArea {
         anchors.fill: parent
-        hoverEnabled: true
+        hoverEnabled: Mn.hovers
         onWheel: wheel => wheel.accepted = true
     }
 
@@ -54,6 +65,7 @@ Rectangle {
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: Mn.s4
+        anchors.bottomMargin: Mn.s4 + Mn.keyboardInset
         spacing: Mn.s3
         enabled: browser.visible
 
@@ -171,6 +183,7 @@ Rectangle {
                 model: browser.visible ? fileBrowser : null
                 boundsBehavior: Flickable.StopAtBounds
                 flickDeceleration: 100000
+                ScrollBar.vertical: MnScrollBar {}
                 reuseItems: true
                 delegate: EntryRow {}
             }
@@ -280,16 +293,16 @@ Rectangle {
         property string iconPath: ""
         implicitWidth: browser.touchSize
         implicitHeight: browser.touchSize
-        opacity: enabled ? 1 : 0.35
+        opacity: enabled ? 1 : Mn.disabledOpacity
         background: Rectangle {
             radius: Mn.r
             color: "transparent"
             border.width: Mn.borderStrong
-            border.color: Mn.lineStrong
+            border.color: Mn.eink && !iconButton.enabled ? Mn.disabled : Mn.lineStrong
         }
         contentItem: IconGlyph {
             path: iconButton.iconPath
-            color: Mn.ink
+            color: Mn.eink && !iconButton.enabled ? Mn.disabled : Mn.ink
         }
     }
 

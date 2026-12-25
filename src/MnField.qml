@@ -9,7 +9,8 @@ TextField {
     color: Mn.ink
     font.family: Mn.fontSans
     font.pixelSize: Mn.fsBase
-    placeholderTextColor: Mn.muted
+    placeholderTextColor: Mn.placeholder
+    font.weight: Mn.weightRegular
     selectByMouse: true
     background: Rectangle {
         radius: Mn.rSm

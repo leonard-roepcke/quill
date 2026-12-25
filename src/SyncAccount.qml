@@ -83,7 +83,7 @@ ColumnLayout {
         Layout.topMargin: Mn.s2
         implicitHeight: Mn.controlHLg
         enabled: !account.busy
-        opacity: enabled ? 1 : 0.5
+        opacity: enabled || Mn.eink ? 1 : 0.5
         text: syncFolder.connecting ? qsTr("Connecting…") : syncFolder.isGit ? qsTr("Save account") : qsTr("Connect and download")
         onClicked: if (account.save()) syncFolder.connectRemote()
     }

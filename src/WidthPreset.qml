@@ -6,10 +6,10 @@ AbstractButton {
     property real dotSize: 4
     property color dotColor: Mn.ink
     property bool active: false
-    implicitWidth: Mn.controlHSm - 4
+    implicitWidth: Mn.touch ? Mn.controlHSm : Mn.controlHSm - 4
     implicitHeight: Mn.controlHSm
     focusPolicy: Qt.NoFocus
-    hoverEnabled: true
+    hoverEnabled: Mn.hovers
 
     background: Item {
         MnShadow {
@@ -21,7 +21,7 @@ AbstractButton {
         Rectangle {
             anchors.fill: parent
             radius: height / 2
-            color: control.active ? Mn.surface : control.hovered ? Mn.hover : "transparent"
+            color: control.active ? Mn.activeFill : control.hovered ? Mn.hover : "transparent"
             Behavior on color { ColorAnimation { duration: Mn.fast } }
         }
     }
@@ -31,7 +31,7 @@ AbstractButton {
             width: control.dotSize
             height: control.dotSize
             radius: control.dotSize / 2
-            color: control.active ? Mn.accent : control.dotColor
+            color: control.active ? Mn.activeInk : control.dotColor
         }
     }
 }

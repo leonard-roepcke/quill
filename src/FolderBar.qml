@@ -21,7 +21,7 @@ Rectangle {
         IconGlyph {
             Layout.preferredWidth: 20
             Layout.preferredHeight: 20
-            path: "M3 7 V19 H21 V9 H12 L10 7 Z"
+            path: Icons.folder
             color: Mn.muted
         }
         ColumnLayout {

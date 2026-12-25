@@ -3,13 +3,14 @@ import Quill 1.0
 
 Item {
     id: editor
+    readonly property Item view: editor
     property int tool: 0
     property int lassoMode: 0
     property int insertTemplate: 1
     property var widthIndexes: [1, 1, 1, 1, 1]
     readonly property var palettes: [
-        ["#111111", "#1f5fd6", "#d32f2f", "#2e8b3e", Mn.accent],
-        ["#ffe14d", "#7ce38b", "#ff8ad8", "#7cc7ff", Mn.accent],
+        ["#111111", "#1f5fd6", "#d32f2f", "#2e8b3e", Mn.brand],
+        ["#ffe14d", "#7ce38b", "#ff8ad8", "#7cc7ff", Mn.brand],
         [],
         [],
         []
@@ -29,6 +30,8 @@ Item {
     readonly property real penWidth: usesWidth ? widths[widthIndex] : 1
     readonly property int currentPage: canvas.currentPage
     readonly property bool hasSelection: canvas.hasSelection
+    readonly property real zoom: canvas.zoom
+    signal helpRequested()
 
     function selectColor(index) {
         if (!usesColor || index < 0 || index >= swatches.length)
@@ -61,12 +64,22 @@ Item {
         canvas.scrollToPage(after + 1)
     }
 
+    function jumpPage(step) {
+        const before = canvas.contentY
+        let page = canvas.currentPage + step
+        while (page >= 0 && page < backend.store.pageCount && canvas.contentY === before) {
+            canvas.scrollToPage(page)
+            page += step
+        }
+    }
+
     function deletePage() {
         const page = canvas.currentPage
         if (!backend.store.canDeletePage(page))
             return
         backend.store.deletePage(page)
-        backend.report(qsTr("Page %1 deleted · Ctrl+Z to undo").arg(page + 1))
+        const message = Mn.touch ? qsTr("Page %1 deleted · Undo brings it back") : qsTr("Page %1 deleted · Ctrl+Z to undo")
+        backend.report(message.arg(page + 1))
     }
 
     function zoomBy(factor) {
@@ -80,6 +93,10 @@ Item {
     function paste() {
         if (!canvas.pasteImage())
             backend.report(qsTr("No image on the clipboard"))
+    }
+    function insertImage(path) {
+        if (!canvas.insertImageFile(path))
+            backend.report(qsTr("Cannot insert this image"))
     }
     function selectLasso() {
         if (tool === 3)
@@ -96,14 +113,16 @@ Item {
     InkCanvas {
         id: canvas
         anchors.fill: parent
+        anchors.topMargin: Mn.touch ? toolbar.height : 0
         store: backend.store
         tool: editor.tool
         lassoMode: editor.lassoMode
         color: editor.color
         penWidth: editor.penWidth
         accentColor: Mn.accent
-        onGestureUndo: backend.report(qsTr("Undo"))
-        onGestureRedo: backend.report(qsTr("Redo"))
+        eink: Mn.eink
+        onGestureUndo: if (!Mn.eink) backend.report(qsTr("Undo"))
+        onGestureRedo: if (!Mn.eink) backend.report(qsTr("Redo"))
     }
 
     Connections {
@@ -116,8 +135,17 @@ Item {
         }
     }
 
+    Connections {
+        target: fileBrowser
+        enabled: editor.visible
+        function onImageChosen(path) { editor.insertImage(path) }
+    }
+
+    Component.onCompleted: insertTemplate = backend.store.pageTemplateAt(0)
+
     SelectionBar {
-        target: canvas.selectionRect
+        target: Qt.rect(canvas.x + canvas.selectionRect.x, canvas.y + canvas.selectionRect.y,
+            canvas.selectionRect.width, canvas.selectionRect.height)
         topLimit: toolbar.y + toolbar.height + Mn.s2
         visible: canvas.hasSelection
         onDuplicateRequested: canvas.duplicateSelection()
@@ -125,11 +153,25 @@ Item {
         onDeselectRequested: canvas.clearSelection()
     }
 
-    FloatingToolbar {
+    Loader {
         id: toolbar
-        editor: editor
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.top: parent.top
-        anchors.topMargin: Mn.s3
+        anchors.topMargin: Mn.touch ? 0 : Mn.s3
+        width: Mn.touch ? parent.width : implicitWidth
+        sourceComponent: Mn.touch ? touchBar : floatingBar
+    }
+
+    Component {
+        id: floatingBar
+        FloatingToolbar { editor: view }
+    }
+
+    Component {
+        id: touchBar
+        TouchToolbar {
+            editor: view
+            onHelpRequested: editor.helpRequested()
+        }
     }
 }

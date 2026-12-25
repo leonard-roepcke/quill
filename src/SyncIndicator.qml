@@ -26,7 +26,7 @@ Row {
         radius: width / 2
         color: indicator.tint
         SequentialAnimation on opacity {
-            running: indicator.git && indicator.syncState === 2
+            running: !Mn.eink && indicator.git && indicator.syncState === 2
             loops: Animation.Infinite
             onRunningChanged: if (!running) parent.opacity = 1
             NumberAnimation { to: 0.3; duration: Mn.slow }

@@ -17,6 +17,7 @@
 #include "einkrender.h"
 #include "inkcanvas.h"
 #include "penoverlay.h"
+#include "platform.h"
 #include "storageaccess.h"
 #include "syncfolder.h"
 #include "tabsmodel.h"
@@ -68,6 +69,12 @@ void apply_color_scheme_override()
         QGuiApplication::styleHints()->setColorScheme(Qt::ColorScheme::Dark);
 }
 
+void apply_platform_hints(const Platform& platform)
+{
+    if (platform.eink())
+        QGuiApplication::styleHints()->setCursorFlashTime(0);
+}
+
 void restore_tabs_inplace(TabsModel* tabs, StorageAccess* storage)
 {
     if (storage->granted()) {
@@ -116,6 +123,8 @@ int run_gui(int argc, char* argv[], const QString& file)
     QQuickStyle::setStyle("Basic");
     load_fonts();
     apply_color_scheme_override();
+    Platform platform;
+    apply_platform_hints(platform);
 
     Translator translator;
     app.installTranslator(&translator);
@@ -136,19 +145,19 @@ int run_gui(int argc, char* argv[], const QString& file)
     if (!file.isEmpty())
         tabs.open(file);
 
-    const std::unique_ptr<PenOverlay> pen_overlay = make_pen_overlay();
-    InkCanvas::set_shared_pen_overlay(pen_overlay.get());
-
 #ifdef Q_OS_ANDROID
     AndroidServices services(&tabs, &sync_folder, &storage);
 #endif
 
+    const std::unique_ptr<PenOverlay> pen_overlay = make_pen_overlay();
+    InkCanvas::set_shared_pen_overlay(pen_overlay.get());
     qmlRegisterType<InkCanvas>("Quill", 1, 0, "InkCanvas");
     qmlRegisterUncreatableType<DocumentStore>("Quill", 1, 0, "DocumentStore", "Owned by the backend");
 
     QQmlApplicationEngine engine;
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
     QObject::connect(&app, &QGuiApplication::aboutToQuit, &tabs, &TabsModel::flushAll);
+    engine.rootContext()->setContextProperty("platform", &platform);
     engine.rootContext()->setContextProperty("translator", &translator);
     engine.rootContext()->setContextProperty("tabs", &tabs);
     engine.rootContext()->setContextProperty("backend", tabs.current());
