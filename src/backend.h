@@ -41,6 +41,7 @@ public:
     QString status_message() const;
     bool exporting() const;
     void set_sync_folder_inplace(SyncFolder* sync_folder);
+    bool reload_inplace();
 
     Q_INVOKABLE bool open(const QString& path_or_url);
     Q_INVOKABLE bool newNotebook(int page_template);
