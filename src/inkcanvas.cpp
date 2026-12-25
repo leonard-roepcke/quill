@@ -1,6 +1,7 @@
 #include "inkcanvas.h"
 
 #include "documentstore.h"
+#include "einkrender.h"
 #include "geometry.h"
 #include "imagenodes.h"
 #include "pageimages.h"
@@ -30,7 +31,10 @@ namespace {
 
 constexpr double min_zoom = 0.1;
 constexpr double max_zoom = 10.0;
-constexpr float max_raster_ppp = 4.0f;
+constexpr qint64 eink_touch_step_ms = 120;
+constexpr qint64 eink_repaint_ms = 40;
+constexpr int page_node_margin = 3;
+constexpr int eink_page_node_margin = 1;
 constexpr double eraser_radius_px = 8.0;
 constexpr double dash_px = 5.0;
 constexpr qint64 pen_near_ms = 600;
@@ -757,13 +761,22 @@ InkCanvas::InkCanvas(QQuickItem* parent)
     m_laser_timer.setTimerType(Qt::PreciseTimer);
     connect(&m_laser_timer, &QTimer::timeout, this, &InkCanvas::laser_tick_inplace);
     connect(m_renderer.get(), &PageRenderer::rendered, this, &InkCanvas::raster_ready_inplace);
+    m_repaint_timer.setSingleShot(true);
+    connect(&m_repaint_timer, &QTimer::timeout, this, &InkCanvas::repaint_inplace);
+    overlay_attach_inplace();
     attach_window_inplace(window());
 }
 
 InkCanvas::~InkCanvas()
 {
-    if (m_window)
+    if (m_window) {
         m_window->removeEventFilter(this);
+        disconnect(m_window, nullptr, this, nullptr);
+    }
+    if (overlay_owned()) {
+        m_overlay.overlay->set_mode(OverlayMode::Closed);
+        m_overlay.overlay->set_owner(nullptr);
+    }
 }
 
 DocumentStore* InkCanvas::store() const
@@ -800,6 +813,8 @@ void InkCanvas::set_tool(int tool)
     m_tool = next;
     if (m_tool != Tool::Lasso)
         clearSelection();
+    overlay_refresh_inplace();
+    overlay_event_inplace(OverlayEvent::ContentChanged);
     emit toolChanged();
 }
 
@@ -813,6 +828,7 @@ void InkCanvas::set_color(const QColor& color)
     if (color == m_color)
         return;
     m_color = color;
+    overlay_event_inplace(OverlayEvent::ContentChanged);
     emit colorChanged();
 }
 
@@ -826,6 +842,7 @@ void InkCanvas::set_pen_width(qreal width)
     if (qFuzzyCompare(width, m_pen_width) || width <= 0)
         return;
     m_pen_width = width;
+    overlay_event_inplace(OverlayEvent::ContentChanged);
     emit penWidthChanged();
 }
 
@@ -906,8 +923,28 @@ void InkCanvas::set_accent_color(const QColor& color)
         return;
     m_accent = color;
     ++m_overlay_generation;
+    overlay_event_inplace(OverlayEvent::ContentChanged);
     emit accentColorChanged();
     update();
+}
+
+bool InkCanvas::eink() const
+{
+    return m_eink;
+}
+
+void InkCanvas::set_eink(bool eink)
+{
+    if (eink == m_eink)
+        return;
+    m_eink = eink;
+    m_flick_timer.stop();
+    m_idle_timer.stop();
+    m_render_reset = true;
+    m_rasters.clear();
+    relayout_inplace();
+    set_view_inplace(m_zoom, m_origin);
+    emit einkChanged();
 }
 
 const PageLayout& InkCanvas::page_layout() const
@@ -1006,6 +1043,7 @@ void InkCanvas::visibility_changed_inplace(bool visible)
         m_window->installEventFilter(this);
     if (m_window && !visible)
         m_window->removeEventFilter(this);
+    overlay_refresh_inplace();
     update();
     if (visible) {
         request_rasters_inplace();
@@ -1014,6 +1052,7 @@ void InkCanvas::visibility_changed_inplace(bool visible)
     if (m_tablet_drawing) {
         m_tablet_drawing = false;
         pointer_release_inplace();
+        gesture_end_inplace();
     }
     m_renderer->cancel_all();
     m_rasters.clear();
@@ -1025,17 +1064,23 @@ void InkCanvas::attach_window_inplace(QQuickWindow* window)
         return;
     if (m_window) {
         m_window->removeEventFilter(this);
-        disconnect(m_window, &QQuickWindow::frameSwapped, this, nullptr);
+        disconnect(m_window, nullptr, this, nullptr);
     }
     m_window = window;
     m_render_reset = true;
     m_rasters.clear();
-    if (!m_window)
+    if (!m_window) {
+        overlay_refresh_inplace();
         return;
+    }
     if (isVisible())
         m_window->installEventFilter(this);
     if (m_latency.enabled)
         connect(m_window, &QQuickWindow::frameSwapped, this, &InkCanvas::frame_swapped_inplace, Qt::DirectConnection);
+    if (!m_overlay.overlay)
+        return;
+    connect(m_window, &QQuickWindow::afterAnimating, this, &InkCanvas::overlay_region_changed_inplace);
+    connect(m_window, &QQuickWindow::frameSwapped, this, &InkCanvas::overlay_frame_swapped_inplace, Qt::DirectConnection);
 }
 
 void InkCanvas::releaseResources()
@@ -1061,16 +1106,22 @@ bool InkCanvas::eventFilter(QObject* watched, QEvent* event)
 bool InkCanvas::handle_tablet(QTabletEvent* event)
 {
     m_last_tablet_ms = m_clock.elapsed();
+    if (overlay_swallows_inplace(*event)) {
+        event->accept();
+        return true;
+    }
     const QPointF item_point = mapFromScene(event->scenePosition());
     const auto pressure = static_cast<float>(event->pressure());
     if (event->type() == QEvent::TabletPress) {
-        if (event->button() != Qt::LeftButton || pointer_active() || !accepts_pen_at(event->scenePosition()))
+        const bool side_button = event->button() != Qt::LeftButton;
+        if ((side_button && !m_eink) || pointer_active() || !accepts_pen_at(event->scenePosition()))
             return false;
-        const bool eraser = event->pointerType() == QPointingDevice::PointerType::Eraser;
+        const bool eraser = side_button || event->pointerType() == QPointingDevice::PointerType::Eraser;
         m_tablet_drawing = true;
         m_modifiers = event->modifiers();
         mark_input_inplace(static_cast<qint64>(event->timestamp()));
         pointer_press_inplace(item_point, pressure, eraser ? PointerRole::Erase : PointerRole::Draw);
+        gesture_start_inplace();
         event->accept();
         return true;
     }
@@ -1085,6 +1136,7 @@ bool InkCanvas::handle_tablet(QTabletEvent* event)
     }
     m_tablet_drawing = false;
     pointer_release_inplace();
+    gesture_end_inplace();
     event->accept();
     return true;
 }
@@ -1111,6 +1163,7 @@ void InkCanvas::mousePressEvent(QMouseEvent* event)
     m_modifiers = event->modifiers();
     mark_input_inplace(static_cast<qint64>(event->timestamp()));
     pointer_press_inplace(event->position(), 1.0f, PointerRole::Draw);
+    gesture_start_inplace();
     event->accept();
 }
 
@@ -1135,6 +1188,7 @@ void InkCanvas::mouseReleaseEvent(QMouseEvent* event)
     m_mouse_drawing = false;
     mark_input_inplace(static_cast<qint64>(event->timestamp()));
     pointer_release_inplace();
+    gesture_end_inplace();
     event->accept();
 }
 
@@ -1144,6 +1198,7 @@ void InkCanvas::mouseUngrabEvent()
         return;
     m_mouse_drawing = false;
     pointer_release_inplace();
+    gesture_end_inplace();
 }
 
 void InkCanvas::wheelEvent(QWheelEvent* event)
@@ -1162,9 +1217,10 @@ void InkCanvas::wheelEvent(QWheelEvent* event)
 
 void InkCanvas::mark_input_inplace(qint64 event_ms)
 {
-    update();
+    repaint_inplace();
     m_last_input_ms = m_clock.elapsed();
-    m_idle_timer.start();
+    if (!m_eink)
+        m_idle_timer.start();
     if (m_latency.enabled)
         m_latency.pending.push_back({m_latency.clock.nsecsElapsed(), event_ms});
 }
@@ -1178,7 +1234,7 @@ bool InkCanvas::pointer_active() const
 void InkCanvas::pointer_press_inplace(QPointF item_point, float pressure, PointerRole role)
 {
     m_flick_timer.stop();
-    m_touch = {};
+    touch_drop_inplace();
     m_role = role;
     m_pointer_point = item_point;
     const int page = page_for_point(item_point);
@@ -1246,6 +1302,14 @@ void InkCanvas::pointer_release_inplace()
         laser_release_inplace();
 }
 
+QColor InkCanvas::ink_color() const
+{
+    QColor color = m_color;
+    if (m_tool == Tool::Highlighter && color.alpha() == 255)
+        color.setAlpha(highlighter_alpha);
+    return color;
+}
+
 void InkCanvas::stroke_begin_inplace(int page, QPointF page_point, float pressure)
 {
     const std::uint64_t generation = m_live.generation + 1;
@@ -1254,11 +1318,8 @@ void InkCanvas::stroke_begin_inplace(int page, QPointF page_point, float pressur
     m_live.active = true;
     m_live.page = page;
     const bool highlighter = m_tool == Tool::Highlighter;
-    QColor color = m_color;
-    if (highlighter && color.alpha() == 255)
-        color.setAlpha(highlighter_alpha);
     m_live.stroke.kind = highlighter ? StrokeKind::Highlighter : StrokeKind::Pen;
-    m_live.stroke.argb = color.rgba();
+    m_live.stroke.argb = ink_color().rgba();
     m_live.stroke.width = static_cast<float>(m_pen_width);
     m_live.style = style_of(m_live.stroke);
     const InkPoint point {static_cast<float>(page_point.x()), static_cast<float>(page_point.y()), pen_pressure(pressure)};
@@ -1347,6 +1408,7 @@ void InkCanvas::snap_live_inplace(LiveMode mode, Stroke stroke)
     m_live.flash = true;
     ++m_live.generation;
     m_flash_timer.start();
+    overlay_event_inplace(OverlayEvent::LiveStart);
     update();
 }
 
@@ -1586,7 +1648,7 @@ void InkCanvas::handle_extend_inplace(QPointF page_point)
     }
     ++m_overlay_generation;
     refresh_selection_rect_inplace();
-    update();
+    repaint_inplace();
 }
 
 void InkCanvas::handle_commit_inplace()
@@ -1607,9 +1669,12 @@ void InkCanvas::set_selection_inplace(Selection selection)
     const bool had = has_selection();
     if (m_selection.page >= 0)
         m_dirty_pages.insert(m_selection.page);
+    const bool visible_change = has_selection() || selection.page >= 0;
     m_selection = std::move(selection);
     if (m_selection.page >= 0)
         m_dirty_pages.insert(m_selection.page);
+    if (visible_change)
+        overlay_event_inplace(OverlayEvent::ContentChanged);
     ++m_overlay_generation;
     update();
     refresh_selection_rect_inplace();
@@ -1643,7 +1708,7 @@ void InkCanvas::touchEvent(QTouchEvent* event)
     event->accept();
     tap_track_inplace(*event);
     if (pen_near() || pointer_active()) {
-        m_touch = {};
+        touch_drop_inplace();
         return;
     }
     if (event->type() == QEvent::TouchEnd || event->type() == QEvent::TouchCancel) {
@@ -1655,7 +1720,7 @@ void InkCanvas::touchEvent(QTouchEvent* event)
 
 void InkCanvas::touchUngrabEvent()
 {
-    m_touch = {};
+    touch_drop_inplace();
 }
 
 void InkCanvas::touch_update_inplace(const QList<QEventPoint>& points)
@@ -1670,23 +1735,48 @@ void InkCanvas::touch_update_inplace(const QList<QEventPoint>& points)
     const QPointF center = held.size() == 2 ? (held[0] + held[1]) / 2.0 : held[0];
     const double spread = held.size() == 2 ? std::max(distance(held[0], held[1]), 1.0) : 0.0;
     const int fingers = static_cast<int>(held.size());
+    const qint64 now = m_clock.elapsed();
     if (fingers != m_touch.fingers) {
-        m_touch = {fingers, center, spread, m_zoom, {}};
+        if (m_eink && m_touch.fingers > 0)
+            touch_apply_inplace(m_touch.held_center, m_touch.held_distance);
+        m_touch = {fingers, center, spread, m_zoom, {}, center, spread, now};
         return;
     }
-    if (fingers == 2)
-        zoomBy(spread / m_touch.start_distance * m_touch.start_zoom / m_zoom, center);
-    scroll_by_inplace(m_touch.last_center - center);
-    m_touch.last_center = center;
-    const qint64 now = m_clock.elapsed();
+    m_touch.held_center = center;
+    m_touch.held_distance = spread;
+    if (!m_eink || now - m_touch.applied_ms >= eink_touch_step_ms)
+        touch_apply_inplace(center, spread);
     m_touch.samples.emplace_back(now, center);
     std::erase_if(m_touch.samples, [now](const auto& sample) { return now - sample.first > flick_window_ms; });
 }
 
+void InkCanvas::touch_apply_inplace(QPointF center, double spread)
+{
+    const double before = m_zoom;
+    const QPointF origin = m_origin;
+    if (m_touch.fingers == 2)
+        zoomBy(spread / m_touch.start_distance * m_touch.start_zoom / m_zoom, center);
+    scroll_by_inplace(m_touch.last_center - center);
+    m_touch.last_center = center;
+    m_touch.applied_ms = m_clock.elapsed();
+    if (before != m_zoom || origin != m_origin)
+        overlay_event_inplace(OverlayEvent::LiveStart);
+}
+
+void InkCanvas::touch_drop_inplace()
+{
+    if (m_touch.fingers == 0)
+        return;
+    m_touch = {};
+    overlay_event_inplace(OverlayEvent::LiveEnd);
+}
+
 void InkCanvas::touch_end_inplace()
 {
-    const TouchGesture touch = std::move(m_touch);
-    m_touch = {};
+    if (m_eink && m_touch.fingers > 0)
+        touch_apply_inplace(m_touch.held_center, m_touch.held_distance);
+    const TouchGesture touch = m_touch;
+    touch_drop_inplace();
     if (touch.fingers != 1 || touch.samples.size() < 2)
         return;
     const auto& [first_ms, first_point] = touch.samples.front();
@@ -1695,6 +1785,10 @@ void InkCanvas::touch_end_inplace()
     const QPointF velocity = (first_point - last_point) / elapsed;
     if (std::hypot(velocity.x(), velocity.y()) < flick_min_speed)
         return;
+    if (m_eink) {
+        scroll_by_inplace(velocity * flick_decay_ms);
+        return;
+    }
     m_flick_velocity = velocity;
     m_flick_last_ms = m_clock.elapsed();
     m_flick_timer.start();
@@ -1731,7 +1825,9 @@ void InkCanvas::set_view_inplace(double zoom, QPointF content_origin)
     const QPointF clamped(std::clamp(content_origin.x(), 0.0, std::max(0.0, content.width() - width())),
         std::clamp(content_origin.y(), 0.0, std::max(0.0, content.height() - height())));
     const QPointF before = m_origin;
-    m_origin = clamped;
+    m_origin = m_eink ? pixel_snapped(clamped, pixel_ratio()) : clamped;
+    if (zoom_changed || before != m_origin)
+        overlay_event_inplace(OverlayEvent::ContentChanged);
     if (zoom_changed)
         emit zoomChanged();
     if (before.x() != m_origin.x())
@@ -1758,6 +1854,7 @@ void InkCanvas::document_reset_inplace()
     m_erase = {};
     m_lasso = {};
     clearSelection();
+    overlay_event_inplace(OverlayEvent::ContentChanged);
     m_fit_mode = true;
     m_origin = QPointF();
     if (width() > 0)
@@ -1772,6 +1869,7 @@ void InkCanvas::pages_changed_inplace()
 {
     m_rasters.clear();
     m_render_reset = true;
+    overlay_event_inplace(OverlayEvent::ContentChanged);
     clearSelection();
     relayout_inplace();
     set_view_inplace(m_zoom, m_origin);
@@ -1780,6 +1878,7 @@ void InkCanvas::pages_changed_inplace()
 void InkCanvas::page_changed_inplace(int page)
 {
     m_dirty_pages.insert(page);
+    overlay_event_inplace(OverlayEvent::ContentChanged);
     update();
     if (page != m_selection.page || m_selection.dragging || m_handle.active || !m_store)
         return;
@@ -1795,6 +1894,8 @@ void InkCanvas::relayout_inplace()
 {
     const double before = m_layout.content_size.height();
     m_layout = layout_pages(page_sizes(), m_zoom, width());
+    if (m_eink)
+        m_layout = pixel_snapped(std::move(m_layout), pixel_ratio());
     if (before != m_layout.content_size.height())
         emit contentHeightChanged();
 }
@@ -1844,17 +1945,28 @@ std::vector<std::uint64_t> InkCanvas::hidden_ids(int page) const
     return ids;
 }
 
+float InkCanvas::raster_target(int page) const
+{
+    const double wanted = m_zoom * m_window->effectiveDevicePixelRatio();
+    if (!m_eink)
+        return std::min(static_cast<float>(wanted), static_cast<float>(desktop_max_ppp));
+    const Page& model = m_store->document().pages[static_cast<std::size_t>(page)];
+    const auto [first, last] = visible_pages();
+    return static_cast<float>(eink_raster_ppp(wanted, QSizeF(model.width_pt, model.height_pt),
+        page >= first && page <= last, last - first + 1));
+}
+
 void InkCanvas::request_rasters_inplace()
 {
     if (!m_store || !m_window || !isVisible() || m_store->document().pdf_path.isEmpty())
         return;
     const auto [first, last] = visible_pages();
     const auto& pages = m_store->document().pages;
-    const float target = std::min(static_cast<float>(m_zoom * m_window->effectiveDevicePixelRatio()), max_raster_ppp);
     const int count = static_cast<int>(pages.size());
     for (int page = std::max(0, first - 1); page <= std::min(last + 1, count - 1); ++page) {
         const int pdf_index = pages[static_cast<std::size_t>(page)].pdf_index;
         PageRaster& raster = m_rasters[page];
+        const float target = raster_target(page);
         if (pdf_index < 0 || std::abs(raster.requested_ppp - target) < 1e-3f)
             continue;
         raster.requested_ppp = target;
@@ -1877,6 +1989,8 @@ void InkCanvas::raster_ready_inplace(const QString& path, int page, float pixels
         if (std::abs(raster.requested_ppp - pixels_per_point) > 1e-3f && raster.shown_ppp > 0)
             continue;
         raster.pending = image;
+        raster.pending_ppp = pixels_per_point;
+        overlay_event_inplace(OverlayEvent::BackgroundChanged);
         update();
     }
 }
@@ -1897,6 +2011,7 @@ QSGNode* InkCanvas::updatePaintNode(QSGNode* old_node, UpdatePaintNodeData*)
             drop_rasters_inplace(*root);
         return root;
     }
+    ++m_overlay.synced_frames;
     if (!root)
         root = new CanvasNode;
     sync_latency_inplace();
@@ -1913,16 +2028,19 @@ void InkCanvas::sync_pages_inplace(CanvasNode& root)
 {
     const int count = m_store ? static_cast<int>(m_store->document().pages.size()) : 0;
     const auto [first, last] = visible_pages();
+    const bool rasters_are_new = m_render_reset;
     const bool reset = m_render_reset || count != static_cast<int>(m_layout.rects.size());
     m_render_reset = false;
+    const int margin = m_eink ? eink_page_node_margin : page_node_margin;
     for (auto it = root.pages.begin(); it != root.pages.end();) {
-        if (!reset && it->first >= first - 3 && it->first <= last + 3) {
+        if (!reset && it->first >= first - margin && it->first <= last + margin) {
             ++it;
             continue;
         }
         root.pages_layer->removeChildNode(it->second.transform);
         delete it->second.transform;
-        m_rasters.erase(it->first);
+        if (!rasters_are_new)
+            m_rasters.erase(it->first);
         it = root.pages.erase(it);
     }
     if (reset) {
@@ -1938,7 +2056,7 @@ void InkCanvas::sync_pages_inplace(CanvasNode& root)
         root.pages_layer->appendChildNode(nodes.transform);
         root.pages.emplace(page, std::move(nodes));
     }
-    const bool idle = !pointer_active() && m_clock.elapsed() - m_last_input_ms > idle_after_ms;
+    const bool idle = !pointer_active() && (m_eink || m_clock.elapsed() - m_last_input_ms > idle_after_ms);
     for (auto& [page, nodes] : root.pages) {
         set_matrix_inplace(nodes.transform, page_matrix(m_layout, page, m_zoom));
         sync_raster_inplace(root, page);
@@ -2002,7 +2120,9 @@ void InkCanvas::sync_raster_inplace(CanvasNode& root, int page)
         nodes.image->setFiltering(QSGTexture::Linear);
     }
     nodes.image->setTexture(window()->createTextureFromImage(raster.pending));
-    nodes.image->setRect(QRectF(0, 0, model.width_pt, model.height_pt));
+    const QSizeF page_size(model.width_pt, model.height_pt);
+    const QSizeF exact_size = QSizeF(raster.pending.size()) / std::max(raster.pending_ppp, 1e-3f);
+    nodes.image->setRect(QRectF(QPointF(), m_eink ? exact_size : page_size));
     if (fresh)
         nodes.image_slot->appendChildNode(nodes.image);
     raster.shown_ppp = static_cast<float>(raster.pending.width()) / std::max(model.width_pt, 1.0f);
@@ -2093,6 +2213,20 @@ void InkCanvas::sync_overlay_inplace(CanvasNode& root)
     set_geometry_inplace(root.selection_pen, colored_geometry(vertices.pen));
     set_geometry_inplace(root.selection_frame, line_geometry(frame));
     set_geometry_inplace(root.selection_handles, colored_geometry(handles));
+}
+
+void InkCanvas::repaint_inplace()
+{
+    if (m_overlay.state.phase == OverlayPhase::Writing)
+        return;
+    const qint64 waited = m_clock.elapsed() - m_last_repaint_ms;
+    if (m_eink && !m_live.active && waited < eink_repaint_ms) {
+        if (!m_repaint_timer.isActive())
+            m_repaint_timer.start(static_cast<int>(eink_repaint_ms - waited));
+        return;
+    }
+    m_last_repaint_ms = m_clock.elapsed();
+    update();
 }
 
 void InkCanvas::sync_latency_inplace()

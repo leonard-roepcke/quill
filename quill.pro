@@ -20,7 +20,7 @@ android {
     SOURCES -= $$PWD/src/portalfilepicker.cpp
     HEADERS += $$files($$PWD/src/android/*.h)
     SOURCES += $$files($$PWD/src/android/*.cpp)
-    INCLUDEPATH += $$PWD/src
+    INCLUDEPATH += $$PWD/src $$PWD/src/android
 
     CONFIG += ltcg qtquickcompiler
     QMAKE_CXXFLAGS_RELEASE -= $$QMAKE_CFLAGS_OPTIMIZE
