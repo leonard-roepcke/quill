@@ -78,28 +78,36 @@ MnPopup {
             font.family: Mn.fontSans
             font.pixelSize: Mn.fsSm
         }
-        RowLayout {
+        GridLayout {
+            id: actions
+            readonly property bool stacked: Mn.touch && settings.width < 470
+            columns: stacked ? 2 : 5
             Layout.topMargin: Mn.s5
             Layout.fillWidth: true
-            spacing: Mn.s2
+            columnSpacing: Mn.s2
+            rowSpacing: Mn.s2
             MnButton {
+                Layout.fillWidth: actions.stacked
                 secondary: true
                 text: qsTr("Default")
                 onClicked: folderField.text = syncFolder.defaultFolder
             }
             MnButton {
+                Layout.fillWidth: actions.stacked
                 secondary: true
                 visible: syncFolder.isGit
                 text: qsTr("Sync now")
                 onClicked: syncFolder.syncNow()
             }
-            Item { Layout.fillWidth: true }
+            Item { visible: !actions.stacked; Layout.fillWidth: true }
             MnButton {
+                Layout.fillWidth: actions.stacked
                 secondary: true
                 text: qsTr("Close")
                 onClicked: settings.close()
             }
             MnButton {
+                Layout.fillWidth: actions.stacked
                 text: qsTr("Save")
                 onClicked: {
                     settings.save()

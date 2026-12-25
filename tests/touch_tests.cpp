@@ -3,6 +3,7 @@
 #include "hostedapp.h"
 #include "storage.h"
 #include "strokegeometry.h"
+#include "translator.h"
 #include <QDirIterator>
 #include <QFile>
 #include <QQmlComponent>
@@ -239,6 +240,26 @@ void TouchTests::touch_targets_fit_and_are_finger_sized()
     QVERIFY(press(*app, "Close document"));
     QCOMPARE(target_problems(*app), QStringList());
     QVERIFY(no_warnings(*app));
+}
+
+void TouchTests::german_settings_fit_split_screen()
+{
+    QTemporaryDir dir;
+    QFile language(dir.filePath("language"));
+    QVERIFY(language.open(QIODevice::WriteOnly));
+    language.write("de\n");
+    language.close();
+    QVERIFY(QDir(dir.path()).mkpath("notes/.git"));
+    Translator translator(language.fileName());
+    QCoreApplication::installTranslator(&translator);
+    TabsModel tabs(nullptr, paths_in(dir), {});
+    auto app = hosted_app(tabs, dir, tablet, QSize(460, 930));
+    QVERIFY2(app->gpu, qPrintable(app->error));
+    app->sync_folder.setFolder(dir.filePath("notes"));
+    QVERIFY(app->sync_folder.is_git());
+    QVERIFY(press(*app, "\u00c4ndern"));
+    QVERIFY(button_named(*app, "Jetzt synchronisieren"));
+    QCOMPARE(target_problems(*app), QStringList());
 }
 
 void TouchTests::every_feature_has_a_touch_control()

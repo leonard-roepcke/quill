@@ -116,6 +116,7 @@ Item {
         color: editor.color
         penWidth: editor.penWidth
         accentColor: Mn.accent
+        eink: Mn.eink
         onGestureUndo: if (!Mn.eink) backend.report(qsTr("Undo"))
         onGestureRedo: if (!Mn.eink) backend.report(qsTr("Redo"))
     }

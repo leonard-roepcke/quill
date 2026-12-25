@@ -13,6 +13,7 @@ private slots:
     void swatch_names_tell_colors_apart();
     void touch_targets_fit_and_are_finger_sized_data();
     void touch_targets_fit_and_are_finger_sized();
+    void german_settings_fit_split_screen();
     void every_feature_has_a_touch_control();
     void back_closes_popup_then_selection_then_document();
     void page_buttons_jump_between_pages();

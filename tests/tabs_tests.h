@@ -18,5 +18,6 @@ private slots:
     void session_restores_tabs();
     void three_tabs_show_one_canvas();
     void scrolled_page_never_covers_tab_strip();
+    void pen_region_leaves_toolbar_and_popups_free();
     void editor_shows_shape_selection_image_and_color_menu();
 };
