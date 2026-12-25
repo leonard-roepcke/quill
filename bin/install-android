@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+. "$ROOT/android/env.sh"
+
+SERIAL="${ANDROID_SERIAL:-$("$ADB" devices | awk '$2 == "device" && $1 !~ /^emulator-/ { print $1 }')}"
+[ -n "$SERIAL" ] || fail "No device connected (enable USB debugging, or set ANDROID_SERIAL)"
+[ "$(echo "$SERIAL" | wc -l)" -eq 1 ] || fail "Several devices connected, set ANDROID_SERIAL to one of: $(echo $SERIAL)"
+
+ABI="$("$ADB" -s "$SERIAL" shell getprop ro.product.cpu.abi | tr -d '\r')"
+APK="$ROOT/build/quill-$ABI.apk"
+[ -f "$APK" ] || "$ROOT/bin/build-android" "$ABI"
+"$ADB" -s "$SERIAL" install -r "$APK"

@@ -1,0 +1,31 @@
+#!/bin/sh
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+. "$ROOT/android/env.sh"
+
+SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+
+install_qt() {
+    [ -d "$QT_ROOT/$3" ] && return 0
+    WORK="$(mktemp -d)"
+    (cd "$WORK" && uvx --from aqtinstall aqt install-qt "$1" "$2" "$QT_VERSION" "$4" \
+        --archives $5 -O "$(dirname "$QT_ROOT")")
+    rm -rf "$WORK"
+}
+
+install_sdk_package() {
+    [ -d "$ANDROID_SDK_ROOT/$2" ] && return 0
+    [ -x "$SDKMANAGER" ] || fail "Missing Android command line tools: $SDKMANAGER"
+    yes | with_java "$SDKMANAGER" "$1"
+}
+
+install_sdk_package "platform-tools" platform-tools
+install_sdk_package "platforms;android-36" platforms/android-36
+install_sdk_package "build-tools;$BUILD_TOOLS" "build-tools/$BUILD_TOOLS"
+install_sdk_package "ndk;$NDK_VERSION" "ndk/$NDK_VERSION"
+system_qt_matches || install_qt linux desktop gcc_64 linux_gcc_64 "$QT_ANDROID_MODULES icu"
+for ABI in ${*:-arm64-v8a x86_64}; do
+    install_qt all_os android "$(qt_arch "$ABI")" "$(qt_arch "$ABI")" "$QT_ANDROID_MODULES"
+    "$ROOT/android/build-mupdf" "$ABI"
+done

@@ -13,12 +13,29 @@
 #include "cli.h"
 #include "colormemory.h"
 #include "inkcanvas.h"
-#include "portalfilepicker.h"
 #include "syncfolder.h"
 #include "tabsmodel.h"
 #include "translator.h"
 
+#ifdef Q_OS_ANDROID
+#include "filepicker.h"
+#else
+#include "portalfilepicker.h"
+#endif
+
 namespace {
+
+#ifdef Q_OS_ANDROID
+class StubFilePicker : public FilePicker {
+public:
+    void open_document() override { emit failed(QStringLiteral("File picker is not available")); }
+    void save_notebook(const QString&, const QString&) override { emit failed(QStringLiteral("File picker is not available")); }
+};
+
+using PlatformFilePicker = StubFilePicker;
+#else
+using PlatformFilePicker = PortalFilePicker;
+#endif
 
 void configure_rendering()
 {
@@ -77,7 +94,7 @@ int run_gui(int argc, char* argv[], const QString& file)
 
     Translator translator;
     app.installTranslator(&translator);
-    PortalFilePicker picker;
+    PlatformFilePicker picker;
     SyncFolder sync_folder;
     ColorMemory color_memory;
     TabsModel tabs(&picker);

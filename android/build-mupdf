@@ -1,0 +1,45 @@
+#!/bin/sh
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+. "$ROOT/android/env.sh"
+
+ABI="${1:-arm64-v8a}"
+TRIPLE="$(abi_triple "$ABI")"
+SOURCE="$ANDROID_BUILD/mupdf-$MUPDF_VERSION"
+ARCHIVE="$ANDROID_BUILD/mupdf-$MUPDF_VERSION-source.tar.gz"
+PREFIX="$ANDROID_BUILD/mupdf/$ABI"
+STAMP="$PREFIX/stamp"
+FEATURES="mujs=no xps=no svg=no html=no extract=no brotli=no tofu=yes tofu_cjk=yes build_suffix="
+DEFINES="-DFZ_ENABLE_CBZ=0 -DFZ_ENABLE_IMG=0 -DFZ_ENABLE_OCR_OUTPUT=0 -DFZ_ENABLE_ODT_OUTPUT=0 -DFZ_ENABLE_HYPHEN=0"
+WANTED="$MUPDF_SHA256 $NDK_VERSION $FEATURES $DEFINES"
+
+if [ -f "$STAMP" ] && [ "$(cat "$STAMP")" = "$WANTED" ]; then
+    exit 0
+fi
+
+mkdir -p "$ANDROID_BUILD" "$PREFIX/lib"
+if ! echo "$MUPDF_SHA256  $ARCHIVE" | sha256sum -c --status 2>/dev/null; then
+    curl -fL --retry 3 -o "$ARCHIVE" "$MUPDF_URL"
+    echo "$MUPDF_SHA256  $ARCHIVE" | sha256sum -c --quiet
+fi
+if [ ! -f "$SOURCE/.unpacked" ]; then
+    mkdir -p "$SOURCE"
+    tar -xzf "$ARCHIVE" -C "$SOURCE" --strip-components=1
+    touch "$SOURCE/.unpacked"
+fi
+
+make -C "$SOURCE" -j"$JOBS" libs \
+    OS=android build=release OUT="$PREFIX/obj" $FEATURES \
+    CC="$NDK_BIN/$TRIPLE$MIN_SDK-clang" \
+    CXX="$NDK_BIN/$TRIPLE$MIN_SDK-clang++" \
+    LD="$NDK_BIN/ld.lld" \
+    AR="$NDK_BIN/llvm-ar" \
+    RANLIB="$NDK_BIN/llvm-ranlib" \
+    HAVE_OBJCOPY=no \
+    XCFLAGS="-fPIC -fvisibility=hidden $DEFINES"
+
+cp "$PREFIX/obj/libmupdf.a" "$PREFIX/obj/libmupdf-third.a" "$PREFIX/lib/"
+cp -r "$SOURCE/include" "$PREFIX/"
+rm -rf "$PREFIX/obj"
+echo "$WANTED" > "$STAMP"

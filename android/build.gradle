@@ -1,0 +1,108 @@
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+    }
+
+    dependencies {
+        classpath 'com.android.tools.build:gradle:9.2.1'
+    }
+}
+
+repositories {
+    google()
+    mavenCentral()
+    maven {
+        url = 'https://repo.boox.com/repository/maven-public'
+        content {
+            includeGroup 'com.onyx.android.sdk'
+        }
+    }
+}
+
+apply plugin: qtGradlePluginType
+
+dependencies {
+    implementation fileTree(dir: 'libs', include: ['*.jar', '*.aar'])
+    implementation 'androidx.core:core:1.17.0'
+    implementation 'com.onyx.android.sdk:onyxsdk-pen:1.5.9'
+    implementation 'com.onyx.android.sdk:onyxsdk-device:1.3.7'
+    implementation 'org.lsposed.hiddenapibypass:hiddenapibypass:6.1'
+    implementation 'org.eclipse.jgit:org.eclipse.jgit:6.10.1.202505221210-r'
+}
+
+configurations.configureEach {
+    exclude group: 'androidx.databinding'
+    exclude group: 'com.tencent', module: 'mmkv'
+    exclude group: 'de.ruedigermoeller', module: 'fst'
+    exclude group: 'pub.devrel', module: 'easypermissions'
+    exclude group: 'net.lingala.zip4j'
+    exclude group: 'joda-time'
+    exclude group: 'com.fasterxml.uuid'
+    exclude group: 'com.squareup.retrofit2'
+    exclude group: 'com.squareup.okhttp3'
+    exclude group: 'androidx.dynamicanimation'
+}
+
+android {
+    namespace = androidPackageName
+    compileSdkVersion androidCompileSdkVersion
+    buildToolsVersion androidBuildToolsVersion
+    ndkVersion = androidNdkVersion
+
+    sourceSets {
+        main {
+            manifest.srcFile 'AndroidManifest.xml'
+            java.srcDirs = [qtAndroidDir + '/src', 'src', 'java']
+            aidl.srcDirs = [qtAndroidDir + '/src', 'src', 'aidl']
+            res.srcDirs = [qtAndroidDir + '/res', 'res']
+            resources.srcDirs = ['resources']
+            assets.srcDirs = ['assets']
+            jniLibs.srcDirs = ['libs']
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    androidResources {
+        noCompress 'rcc'
+        localeFilters += ['en', 'de']
+    }
+
+    packagingOptions {
+        jniLibs {
+            useLegacyPackaging = legacyPackaging.toBoolean()
+            pickFirsts += ['**/libc++_shared.so']
+            excludes += [
+                '**/libplugins_tls_*',
+                '**/libplugins_qmltooling_*',
+                '**/libplugins_networkinformation_*',
+                '**/libplugins_sqldrivers_*'
+            ]
+        }
+        resources {
+            excludes += ['META-INF/**', 'OSGI-INF/**', 'about.html', 'plugin.properties']
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled = true
+            shrinkResources = true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    lint {
+        checkReleaseBuilds = false
+    }
+
+    defaultConfig {
+        minSdkVersion qtMinSdkVersion
+        targetSdkVersion qtTargetSdkVersion
+        ndk.abiFilters = qtTargetAbiList.split(",")
+    }
+}
