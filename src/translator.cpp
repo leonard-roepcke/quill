@@ -69,6 +69,15 @@ QString irish_category(const Digits& digits)
     return amount <= 6 ? "few" : amount <= 10 ? "many" : "other";
 }
 
+QString fallback_language()
+{
+#ifdef Q_OS_ANDROID
+    return QLocale::languageToCode(QLocale::system().language());
+#else
+    return "en";
+#endif
+}
+
 QString other_category(const QString& code, const Digits& digits)
 {
     if (code == "fil")
@@ -105,7 +114,7 @@ QString Translator::read_language(const QString& path)
 {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
-        return "en";
+        return fallback_language();
     const QString code = QString::fromUtf8(file.readLine()).trimmed();
     static const QRegularExpression valid("^[a-z]{2,3}(-[A-Za-z]{2})?$");
     return valid.match(code).hasMatch() ? code : "en";
