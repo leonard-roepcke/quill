@@ -17,6 +17,7 @@ private slots:
     void every_feature_has_a_touch_control();
     void back_closes_popup_then_selection_then_document();
     void back_closes_file_browser_first();
+    void aspect_toggle_drives_canvas();
     void page_buttons_jump_between_pages();
     void eink_never_shows_tooltips_and_toasts_leave_quickly();
 };

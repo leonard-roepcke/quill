@@ -15,6 +15,7 @@ QtObject {
     readonly property string exportPdf: "M12 3 V15 M7 10 L12 15 L17 10 M5 20 H19"
     readonly property string duplicate: "M9 9 H19 V19 H9 Z M5 15 V5 H15"
     readonly property string trash: "M5 7 H19 M10 7 V4 H14 V7 M7 7 L8 20 H16 L17 7 M10 11 V16 M14 11 V16"
+    readonly property string aspect: "M4 6 H20 V18 H4 Z M8 14 L16 10 M13 10 H16 V13 M11 14 H8 V11"
     readonly property string close: "M7 7 L17 17 M17 7 L7 17"
     readonly property string more: "M5 12 H5.01 M12 12 H12.01 M19 12 H19.01"
     readonly property string menu: "M5 7 H19 M5 12 H19 M5 17 H19"

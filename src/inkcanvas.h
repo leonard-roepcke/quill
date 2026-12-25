@@ -153,6 +153,8 @@ class InkCanvas : public QQuickItem {
     Q_PROPERTY(QRectF selectionRect READ selection_rect NOTIFY selectionRectChanged)
     Q_PROPERTY(int lassoMode READ lasso_mode WRITE set_lasso_mode NOTIFY lassoModeChanged)
     Q_PROPERTY(QColor accentColor READ accent_color WRITE set_accent_color NOTIFY accentColorChanged)
+    Q_PROPERTY(bool keepAspect READ keep_aspect WRITE set_keep_aspect NOTIFY keepAspectChanged)
+    Q_PROPERTY(bool penLocksAspect READ pen_locks_aspect WRITE set_pen_locks_aspect NOTIFY penLocksAspectChanged)
     Q_PROPERTY(bool eink READ eink WRITE set_eink NOTIFY einkChanged)
 public:
     explicit InkCanvas(QQuickItem* parent = nullptr);
@@ -180,6 +182,10 @@ public:
     void set_lasso_mode(int mode);
     QColor accent_color() const;
     void set_accent_color(const QColor& color);
+    bool keep_aspect() const;
+    void set_keep_aspect(bool keep_aspect);
+    bool pen_locks_aspect() const;
+    void set_pen_locks_aspect(bool locks);
     bool eink() const;
     void set_eink(bool eink);
     static void set_shared_pen_overlay(PenOverlay* overlay);
@@ -212,6 +218,8 @@ signals:
     void selectionRectChanged();
     void lassoModeChanged();
     void accentColorChanged();
+    void keepAspectChanged();
+    void penLocksAspectChanged();
     void einkChanged();
     void gestureUndo();
     void gestureRedo();
@@ -378,6 +386,8 @@ private:
     QTimer m_idle_timer;
     QTimer m_repaint_timer;
     qint64 m_last_repaint_ms = -100000;
+    bool m_keep_aspect = false;
+    bool m_pen_locks_aspect = true;
     bool m_eink = false;
     OverlayLink m_overlay;
     QTimer m_overlay_timer;

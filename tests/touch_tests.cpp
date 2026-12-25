@@ -339,6 +339,28 @@ void TouchTests::back_closes_file_browser_first()
     QVERIFY(no_warnings(*app));
 }
 
+void TouchTests::aspect_toggle_drives_canvas()
+{
+    QTemporaryDir dir;
+    TabsModel tabs(nullptr, paths_in(dir), {});
+    QVERIFY(tabs.open(write_pages(dir, "a.quill", 1)));
+    auto app = hosted_app(tabs, dir, tablet, QSize(460, 930));
+    QVERIFY2(app->gpu, qPrintable(app->error));
+    QVERIFY(press(*app, "Lasso"));
+    tap_page_point(*app, QPointF(200, 200));
+    InkCanvas* canvas = shown_canvas(*app);
+    QVERIFY(canvas->has_selection());
+    QVERIFY(canvas->keep_aspect() && !canvas->pen_locks_aspect());
+    QCOMPARE(target_problems(*app), QStringList());
+    QVERIFY(press(*app, "Keep proportions"));
+    QVERIFY(!canvas->keep_aspect());
+    QVERIFY(canvas->has_selection());
+    save_grab(*app->gpu, "touch-aspect.png");
+    QVERIFY(press(*app, "Keep proportions"));
+    QVERIFY(canvas->keep_aspect());
+    QVERIFY(no_warnings(*app));
+}
+
 void TouchTests::page_buttons_jump_between_pages()
 {
     QTemporaryDir dir;

@@ -9,6 +9,8 @@ Rectangle {
     readonly property real wantedY: target.y - height - gap
     readonly property bool fitsAbove: wantedY >= topLimit
     readonly property real wantedX: target.x + target.width / 2 - width / 2
+    property bool keepAspect: false
+    signal aspectToggled()
     signal duplicateRequested()
     signal deleteRequested()
     signal deselectRequested()
@@ -42,6 +44,13 @@ Rectangle {
 
         BarButton { iconPath: Icons.duplicate; tip: qsTr("Duplicate (Ctrl+D)"); onClicked: bar.duplicateRequested() }
         BarButton { iconPath: Icons.trash; tip: qsTr("Delete (Del)"); onClicked: bar.deleteRequested() }
+        BarButton {
+            visible: Mn.touch
+            iconPath: Icons.aspect
+            tip: qsTr("Keep proportions")
+            active: bar.keepAspect
+            onClicked: bar.aspectToggled()
+        }
         ToolbarDivider {}
         BarButton { iconPath: Icons.close; tip: qsTr("Deselect (Esc)"); onClicked: bar.deselectRequested() }
     }

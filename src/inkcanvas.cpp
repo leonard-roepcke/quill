@@ -934,6 +934,32 @@ void InkCanvas::set_accent_color(const QColor& color)
     update();
 }
 
+bool InkCanvas::keep_aspect() const
+{
+    return m_keep_aspect;
+}
+
+void InkCanvas::set_keep_aspect(bool keep_aspect)
+{
+    if (keep_aspect == m_keep_aspect)
+        return;
+    m_keep_aspect = keep_aspect;
+    emit keepAspectChanged();
+}
+
+bool InkCanvas::pen_locks_aspect() const
+{
+    return m_pen_locks_aspect;
+}
+
+void InkCanvas::set_pen_locks_aspect(bool locks)
+{
+    if (locks == m_pen_locks_aspect)
+        return;
+    m_pen_locks_aspect = locks;
+    emit penLocksAspectChanged();
+}
+
 bool InkCanvas::eink() const
 {
     return m_eink;
@@ -1634,7 +1660,7 @@ void InkCanvas::handle_begin_inplace(const Handle& handle, QPointF page_point)
     drag.preview = drag.originals;
     drag.image_originals = shown_images();
     drag.image_preview = drag.image_originals;
-    drag.keep_aspect = m_tablet_drawing || !drag.image_originals.empty();
+    drag.keep_aspect = m_keep_aspect || (m_tablet_drawing && m_pen_locks_aspect) || !drag.image_originals.empty();
     drag.start_bounds = m_selection.bounds;
     m_handle = std::move(drag);
 }
