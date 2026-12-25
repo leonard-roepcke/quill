@@ -1,6 +1,7 @@
 #include "backend.h"
 
 #include "exporter.h"
+#include "heldsaves.h"
 #include "storage.h"
 #include "systemfiles.h"
 #include <QDateTime>
@@ -125,6 +126,27 @@ void Backend::set_sync_folder_inplace(SyncFolder* sync_folder)
     m_sync = sync_folder;
 }
 
+void Backend::set_held_saves_inplace(HeldSaves* held_saves)
+{
+    m_held_saves = held_saves;
+    m_store.set_save_function_inplace([this](const Document& document) { return save_now(document); });
+}
+
+std::optional<QString> Backend::save_now(const Document& document) const
+{
+    return m_held_saves ? m_held_saves->save_inplace(document) : save_document(document);
+}
+
+std::optional<Document> Backend::loaded_document(const QString& path) const
+{
+    if (!m_held_saves)
+        return load_document(path);
+    const QString sidecar = is_pdf_path(path) ? sidecar_path_for(path) : path;
+    m_held_saves->watch_inplace(sidecar);
+    auto pending = m_held_saves->pending_document(sidecar);
+    return pending ? std::move(pending) : load_document(path);
+}
+
 QString Backend::notebook_directory() const
 {
     return m_sync ? m_sync->folder() : m_paths.notebook_directory;
@@ -153,7 +175,7 @@ bool Backend::open(const QString& path_or_url)
     if (!imported)
         return false;
     const QString path = *imported;
-    auto document = load_document(path);
+    auto document = loaded_document(path);
     if (!document) {
         report(tr("Cannot open %1").arg(QFileInfo(path).fileName()));
         return false;
@@ -195,7 +217,7 @@ bool Backend::createNotebook(const QString& path_or_url, int page_template)
     const auto clamped = std::clamp(page_template, 0, static_cast<int>(PageTemplate::Dotted));
     const QString path = notebook_file_path(path_or_url);
     const Document document = new_notebook(path, static_cast<PageTemplate>(clamped));
-    if (const auto error = save_document(document)) {
+    if (const auto error = save_now(document)) {
         report(*error);
         return false;
     }

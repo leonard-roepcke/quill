@@ -782,6 +782,7 @@ void InkCanvas::set_store(DocumentStore* store)
         connect(m_store, &DocumentStore::documentReset, this, &InkCanvas::document_reset_inplace);
         connect(m_store, &DocumentStore::pagesChanged, this, &InkCanvas::pages_changed_inplace);
         connect(m_store, &DocumentStore::pageChanged, this, &InkCanvas::page_changed_inplace);
+        m_store->set_edit_probe_inplace([canvas = QPointer<InkCanvas>(this)] { return canvas && canvas->pointer_active(); });
     }
     emit storeChanged();
     document_reset_inplace();

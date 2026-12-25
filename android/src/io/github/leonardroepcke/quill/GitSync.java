@@ -71,6 +71,40 @@ final class GitSync {
         this.date = date;
     }
 
+    static void repairAfterInterruption(File folder) {
+        final File directory = new File(folder, Constants.DOT_GIT);
+        final boolean interrupted = new File(directory, "index.lock").delete();
+        new File(directory, "HEAD.lock").delete();
+        deleteLocks(new File(directory, "refs"));
+        if (interrupted)
+            deleteCheckoutLeftovers(folder);
+    }
+
+    private static void deleteLocks(File directory) {
+        for (File file : childrenOf(directory)) {
+            if (file.isDirectory())
+                deleteLocks(file);
+            else if (file.getName().endsWith(".lock"))
+                file.delete();
+        }
+    }
+
+    private static void deleteCheckoutLeftovers(File directory) {
+        for (File file : childrenOf(directory)) {
+            if (file.getName().equals(Constants.DOT_GIT))
+                continue;
+            if (file.isDirectory())
+                deleteCheckoutLeftovers(file);
+            else if (file.getName().startsWith("._") && file.getName().endsWith(".tmp"))
+                file.delete();
+        }
+    }
+
+    private static File[] childrenOf(File directory) {
+        final File[] children = directory.listFiles();
+        return children == null ? new File[0] : children;
+    }
+
     GitResult run(String[] arguments) {
         try {
             return GitResult.success(dispatch(arguments));

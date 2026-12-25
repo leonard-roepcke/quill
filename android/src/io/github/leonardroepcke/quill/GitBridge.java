@@ -4,17 +4,16 @@ import android.content.Context;
 import java.io.File;
 import java.net.URISyntaxException;
 import java.time.LocalDate;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.locks.ReentrantLock;
 import org.eclipse.jgit.transport.URIish;
 
 public final class GitBridge {
-    private static final long BUSY_SECONDS = 5;
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
-    private static final ReentrantLock REPOSITORY = new ReentrantLock();
+    private static final Set<String> CHECKED = new HashSet<>();
     private static volatile AtomicBoolean current = new AtomicBoolean();
     private static volatile String address = "";
     private static volatile String userName = "";
@@ -40,21 +39,6 @@ public final class GitBridge {
         });
     }
 
-    public static GitResult runNow(Context context, String folder, String[] arguments) {
-        try {
-            if (!REPOSITORY.tryLock(BUSY_SECONDS, TimeUnit.SECONDS))
-                return GitResult.failure("The previous sync is still running");
-        } catch (InterruptedException problem) {
-            Thread.currentThread().interrupt();
-            return GitResult.failure("Interrupted");
-        }
-        try {
-            return run(context, folder, arguments, new AtomicBoolean());
-        } finally {
-            REPOSITORY.unlock();
-        }
-    }
-
     public static void cancel() {
         current.set(true);
     }
@@ -78,16 +62,13 @@ public final class GitBridge {
     private static GitResult guarded(Context context, String folder, String[] arguments, AtomicBoolean cancelled) {
         if (cancelled.get())
             return GitResult.failure("Cancelled");
-        REPOSITORY.lock();
-        try {
-            return run(context, folder, arguments, cancelled);
-        } finally {
-            REPOSITORY.unlock();
-        }
+        return run(context, folder, arguments, cancelled);
     }
 
     private static GitResult run(Context context, String folder, String[] arguments, AtomicBoolean cancelled) {
         IsolatedSystemReader.install(new File(context.getFilesDir(), "jgit"));
+        if (CHECKED.add(folder))
+            GitSync.repairAfterInterruption(new File(folder));
         final String origin = originOf(address);
         final TokenCredentials credentials = new TokenCredentials(origin, userName,
                 () -> TokenVault.load(context, origin));

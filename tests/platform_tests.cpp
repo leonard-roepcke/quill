@@ -3,6 +3,7 @@
 
 #include "../src/documentshare.h"
 #include "../src/filebrowser.h"
+#include "../src/heldsaves.h"
 #include "../src/incomingfiles.h"
 #include "../src/inkcanvas.h"
 #include "../src/storage.h"
@@ -20,6 +21,8 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThread>
+#include <QtConcurrent>
 #include <functional>
 #include <map>
 
@@ -27,7 +30,7 @@ namespace {
 
 struct FakeGit {
     QStringList steps;
-    QStringList blocking_steps;
+    int merge_ms = 0;
     std::map<QString, GitOutcome> outcomes;
     std::function<void()> while_integrating = [] { };
     SyncAccount account;
@@ -45,16 +48,17 @@ public:
     {
         m_git->steps.append(arguments.first());
         const GitOutcome outcome = outcome_of(arguments.first());
-        QMetaObject::invokeMethod(this, [this, outcome] { emit finished(outcome); }, Qt::QueuedConnection);
+        const bool merging = arguments.first() == "integrate";
+        m_work = QtConcurrent::run([this, outcome, merging, git = m_git] {
+            if (merging) {
+                QThread::msleep(static_cast<unsigned long>(git->merge_ms));
+                git->while_integrating();
+            }
+            QMetaObject::invokeMethod(this, [this, outcome] { emit finished(outcome); }, Qt::QueuedConnection);
+        });
     }
 
-    GitOutcome run_now(const QString&, const QStringList& arguments) override
-    {
-        m_git->steps.append(arguments.first());
-        m_git->blocking_steps.append(arguments.first());
-        m_git->while_integrating();
-        return outcome_of(arguments.first());
-    }
+    ~FakeRunner() override { m_work.waitForFinished(); }
 
     void cancel() override { }
     void stop_before_exit() override { }
@@ -78,6 +82,7 @@ private:
     }
 
     FakeGit* m_git;
+    QFuture<void> m_work;
 };
 
 bool write_bytes(const QString& path, const QByteArray& bytes)
@@ -138,6 +143,58 @@ QByteArray notebook_bytes(int pages)
     while (int(document.pages.size()) < pages)
         document.pages.push_back(blank_page(PageTemplate::Grid));
     return serialize_document(document);
+}
+
+struct MergeScene {
+    QTemporaryDir dir;
+    QString work = dir.filePath("work");
+    QString note = work + "/a.quill";
+    FakeGit git;
+    std::unique_ptr<SyncFolder> sync;
+    std::unique_ptr<TabsModel> tabs;
+
+    TabsModel* reopened_inplace()
+    {
+        tabs.reset();
+        tabs = std::make_unique<TabsModel>(nullptr, BackendPaths { dir.filePath("recent.json"), dir.path() }, dir.filePath("session.json"));
+        tabs->restore_inplace();
+        return tabs.get();
+    }
+
+    DocumentStore* store() const { return tabs->current()->store(); }
+    int strokes_on_disk() const { return int(load_document(note)->pages[0].strokes.size()); }
+    int pages_on_disk() const { return int(load_document(note)->pages.size()); }
+    QStringList files() const { return QDir(work).entryList(QDir::Files, QDir::Name); }
+    QStringList journals() const { return QDir(dir.filePath("held-saves")).entryList(QDir::Files); }
+};
+
+std::unique_ptr<MergeScene> merge_scene()
+{
+    auto scene = std::make_unique<MergeScene>();
+    QDir().mkpath(scene->work + "/.git");
+    write_bytes(scene->note, notebook_bytes(1));
+    scene->git.outcomes["fetch"] = { true, "remote-changes", {} };
+    scene->git.merge_ms = 300;
+    scene->sync = sync_with(&scene->git, scene->dir, scene->work);
+    scene->reopened_inplace();
+    scene->tabs->set_sync_folder_inplace(scene->sync.get());
+    scene->tabs->open(scene->note);
+    return scene;
+}
+
+bool merge_started(const MergeScene& scene)
+{
+    return QTest::qWaitFor([&scene] { return scene.git.steps.contains("integrate"); }, 3000);
+}
+
+bool sync_done(const MergeScene& scene)
+{
+    return QTest::qWaitFor([&scene] { return scene.sync->state() == SyncFolder::Synced; }, 5000);
+}
+
+QString copy_name(const QString& stem)
+{
+    return QString("%1 (conflict %2).quill").arg(stem, QDate::currentDate().toString(Qt::ISODate));
 }
 
 void save_shot(GpuWindow& gpu, const QString& name)
@@ -497,7 +554,6 @@ void PlatformTests::remote_changes_reload_open_tabs()
     sync->syncNow();
     QTRY_COMPARE(synced.count(), 1);
     QCOMPARE(git.steps, QStringList({ "add", "diff", "fetch", "integrate", "push" }));
-    QCOMPARE(git.blocking_steps, QStringList({ "integrate" }));
     QCOMPARE(tabs.backendAt(0)->store()->page_count(), 3);
     QCOMPARE(tabs.backendAt(1)->store()->page_count(), 1);
     QVERIFY(tabs.current()->status_message().contains("b (conflict 2030-01-02).quill"));
@@ -543,7 +599,6 @@ void PlatformTests::connecting_runs_every_step()
     QTRY_COMPARE(synced.count(), 1);
     QVERIFY(!sync->connecting());
     QCOMPARE(git.steps, QStringList({ "connect", "add", "diff", "fetch", "integrate", "push" }));
-    QVERIFY(git.blocking_steps.isEmpty());
 }
 
 void PlatformTests::quiet_sync_reports_no_failure()
@@ -561,6 +616,153 @@ void PlatformTests::quiet_sync_reports_no_failure()
     QCOMPARE(sync->last_error(), QString("Sync failed: offline"));
     sync->syncNow();
     QTRY_COMPARE(failed.count(), 1);
+}
+
+void PlatformTests::editing_during_merge_saves_afterwards()
+{
+    const auto scene = merge_scene();
+    scene->sync->syncNow();
+    QVERIFY(merge_started(*scene));
+    scene->store()->add_stroke_inplace(0, dot_stroke());
+    QVERIFY(scene->store()->flush());
+    QCOMPARE(scene->strokes_on_disk(), 0);
+    QCOMPARE(scene->journals().size(), 1);
+    QVERIFY(sync_done(*scene));
+    QCOMPARE(scene->strokes_on_disk(), 1);
+    QCOMPARE(scene->files(), QStringList({ "a.quill" }));
+    QVERIFY(scene->journals().isEmpty());
+    QCOMPARE(int(scene->store()->document().pages[0].strokes.size()), 1);
+    QVERIFY(scene->store()->can_undo());
+}
+
+void PlatformTests::editing_during_merge_keeps_both_versions()
+{
+    const auto scene = merge_scene();
+    scene->git.while_integrating = [note = scene->note] { write_bytes(note, notebook_bytes(3)); };
+    scene->sync->syncNow();
+    QVERIFY(merge_started(*scene));
+    scene->store()->add_stroke_inplace(0, dot_stroke());
+    QVERIFY(sync_done(*scene));
+    QCOMPARE(scene->files(), QStringList({ copy_name("a"), "a.quill" }));
+    QCOMPARE(scene->strokes_on_disk(), 1);
+    QCOMPARE(scene->pages_on_disk(), 1);
+    QCOMPARE(bytes_of(scene->work + "/" + copy_name("a")), notebook_bytes(3));
+    QCOMPARE(scene->store()->page_count(), 1);
+    QVERIFY(scene->tabs->current()->status_message().contains(copy_name("a")));
+}
+
+void PlatformTests::failed_merge_still_saves()
+{
+    const auto scene = merge_scene();
+    scene->git.outcomes["integrate"] = { false, {}, "broken" };
+    scene->sync->syncNow();
+    QVERIFY(merge_started(*scene));
+    scene->store()->add_stroke_inplace(0, dot_stroke());
+    QTRY_COMPARE(scene->sync->state(), int(SyncFolder::Failed));
+    QCOMPARE(scene->strokes_on_disk(), 1);
+    QVERIFY(scene->journals().isEmpty());
+}
+
+void PlatformTests::tab_closed_and_reopened_during_merge()
+{
+    const auto scene = merge_scene();
+    scene->sync->syncNow();
+    QVERIFY(merge_started(*scene));
+    scene->store()->add_stroke_inplace(0, dot_stroke());
+    scene->tabs->closeCurrent();
+    QVERIFY(scene->tabs->open(scene->note));
+    QCOMPARE(int(scene->store()->document().pages[0].strokes.size()), 1);
+    scene->tabs->closeCurrent();
+    QVERIFY(sync_done(*scene));
+    QCOMPARE(scene->strokes_on_disk(), 1);
+}
+
+void PlatformTests::reload_waits_for_the_pen()
+{
+    const auto scene = merge_scene();
+    bool drawing = true;
+    scene->store()->set_edit_probe_inplace([&drawing] { return drawing; });
+    scene->git.while_integrating = [note = scene->note] { write_bytes(note, notebook_bytes(3)); };
+    scene->sync->syncNow();
+    QVERIFY(sync_done(*scene));
+    QCOMPARE(scene->store()->page_count(), 1);
+    scene->store()->add_stroke_inplace(0, dot_stroke());
+    drawing = false;
+    QTRY_COMPARE(scene->files().size(), 2);
+    QCOMPARE(scene->strokes_on_disk(), 1);
+    QCOMPARE(int(scene->store()->document().pages[0].strokes.size()), 1);
+}
+
+void PlatformTests::ink_survives_a_kill_during_merge_data()
+{
+    QTest::addColumn<bool>("changed_remotely");
+    QTest::newRow("remote unchanged") << false;
+    QTest::newRow("remote changed") << true;
+}
+
+void PlatformTests::ink_survives_a_kill_during_merge()
+{
+    QFETCH(bool, changed_remotely);
+    const auto scene = merge_scene();
+    scene->sync->syncNow();
+    QVERIFY(merge_started(*scene));
+    scene->store()->add_stroke_inplace(0, dot_stroke());
+    QVERIFY(scene->tabs->saveSession());
+    scene->tabs->flushAll();
+    scene->sync->disconnect(scene->tabs.get());
+    QVERIFY(sync_done(*scene));
+    if (changed_remotely)
+        QVERIFY(write_bytes(scene->note, notebook_bytes(3)));
+    QCOMPARE(scene->strokes_on_disk(), 0);
+    scene->reopened_inplace();
+    QCOMPARE(scene->strokes_on_disk(), 1);
+    QCOMPARE(int(scene->store()->document().pages[0].strokes.size()), 1);
+    QCOMPARE(scene->files().size(), changed_remotely ? 2 : 1);
+    QVERIFY(scene->journals().isEmpty());
+}
+
+void PlatformTests::gui_stays_responsive_during_merge()
+{
+    const auto scene = merge_scene();
+    scene->git.merge_ms = 700;
+    qint64 longest = 0;
+    int ticks = 0;
+    QElapsedTimer since;
+    QTimer ticker;
+    connect(&ticker, &QTimer::timeout, this, [&] {
+        longest = std::max(longest, since.restart());
+        ++ticks;
+    });
+    scene->sync->syncNow();
+    QVERIFY(merge_started(*scene));
+    since.start();
+    ticker.start(10);
+    QVERIFY(sync_done(*scene));
+    QVERIFY2(longest < 350, qPrintable(QString("blocked for %1 ms").arg(longest)));
+    QVERIFY(ticks > 15);
+}
+
+void PlatformTests::settling_twice_makes_one_copy()
+{
+    QTemporaryDir dir;
+    const QString note = dir.filePath("paper.pdf.quill");
+    QVERIFY(write_bytes(dir.filePath("paper.pdf"), "%PDF"));
+    QVERIFY(write_bytes(note, "remote"));
+    const HeldSave save { note, content_stamp(dir.filePath("missing")), "local" };
+    const auto parsed = parse_held_save(serialize_held_save(save));
+    QVERIFY(parsed && parsed->target == note && parsed->bytes == "local");
+    QVERIFY(!parse_held_save("garbage"));
+    QVERIFY(!settle_save(save, "2030-01-02").error);
+    QCOMPARE(bytes_of(dir.filePath("paper (conflict 2030-01-02).pdf.quill")), QByteArray("remote"));
+    QCOMPARE(bytes_of(dir.filePath("paper (conflict 2030-01-02).pdf")), QByteArray("%PDF"));
+    QVERIFY(settle_save(save, "2030-01-02").conflict_copy.isEmpty());
+    QVERIFY(write_bytes(note, "remote"));
+    settle_save(save, "2030-01-02");
+    QCOMPARE(QDir(dir.path()).entryList(QDir::Files).size(), 4);
+    QVERIFY(write_bytes(note, "newer"));
+    settle_save(save, "2030-01-02");
+    QCOMPARE(bytes_of(dir.filePath("paper (conflict 2030-01-02 2).pdf.quill")), QByteArray("newer"));
+    QCOMPARE(bytes_of(note), QByteArray("local"));
 }
 
 void PlatformTests::platform_qml_loads()

@@ -139,16 +139,18 @@ QString last_line(const QByteArray& output)
     return lines.isEmpty() ? QString() : lines.last().trimmed();
 }
 
-RemoteChanges parse_remote_changes(const QByteArray& output, const QString& folder)
+QStringList conflict_copies_in(const QByteArray& output)
 {
-    RemoteChanges changes;
-    for (const QString& entry : split_nul_list(output)) {
-        if (entry.startsWith('M'))
-            changes.files.append(QDir(folder).filePath(entry.mid(1)));
+    QStringList names;
+    for (const QString& entry : split_nul_list(output))
         if (entry.startsWith('C'))
-            changes.conflict_copies.append(QFileInfo(entry.mid(1)).fileName());
-    }
-    return changes;
+            names.append(QFileInfo(entry.mid(1)).fileName());
+    return names;
+}
+
+QString kept_versions_message(const QStringList& conflict_copies)
+{
+    return QObject::tr("Changed on two devices, both versions kept: %1").arg(conflict_copies.join(", "));
 }
 
 ImportResult import_pdf_into(const QString& pdf_path, const QString& folder)
@@ -343,7 +345,6 @@ void SyncFolder::connectRemote()
     m_debounce.stop();
     m_quiet = false;
     m_connecting = true;
-    m_first_integration = !is_git();
     QDir().mkpath(m_folder);
     set_state_inplace(Syncing, {});
     run_inplace(Step::Connect, { "connect", m_account.remote_url });
@@ -359,7 +360,8 @@ void SyncFolder::run_inplace(Step step, const QStringList& arguments)
 {
     m_step = step;
     m_running = true;
-    m_timeout.start(m_connecting ? connect_timeout_ms : step_timeout_ms);
+    if (step != Step::Integrate)
+        m_timeout.start(m_connecting ? connect_timeout_ms : step_timeout_ms);
     m_runner->start(m_folder, arguments);
 }
 
@@ -369,6 +371,8 @@ void SyncFolder::step_finished_inplace(const GitOutcome& outcome)
     if (!m_running)
         return;
     m_running = false;
+    if (m_step == Step::Integrate)
+        emit integrationFinished();
     if (outcome.success) {
         advance_inplace(m_step, outcome.output);
         return;
@@ -407,7 +411,7 @@ void SyncFolder::advance_inplace(Step step, const QByteArray& output)
             integrate_inplace();
         return;
     case Step::Integrate:
-        announce_remote_changes_inplace(output);
+        announce_conflicts_inplace(output);
         run_inplace(Step::Push, { "push", "-q" });
         return;
     case Step::Push:
@@ -429,22 +433,14 @@ void SyncFolder::publish_inplace()
 void SyncFolder::integrate_inplace()
 {
     emit aboutToIntegrate();
-    if (m_first_integration) {
-        run_inplace(Step::Integrate, { "integrate" });
-        return;
-    }
-    m_step = Step::Integrate;
-    m_running = true;
-    step_finished_inplace(m_runner->run_now(m_folder, { "integrate" }));
+    run_inplace(Step::Integrate, { "integrate" });
 }
 
-void SyncFolder::announce_remote_changes_inplace(const QByteArray& output)
+void SyncFolder::announce_conflicts_inplace(const QByteArray& output)
 {
-    const RemoteChanges changes = parse_remote_changes(output, m_folder);
-    if (!changes.files.isEmpty())
-        emit filesChanged(changes.files);
-    if (!changes.conflict_copies.isEmpty())
-        emit conflictsKept(tr("Changed on two devices, both versions kept: %1").arg(changes.conflict_copies.join(", ")));
+    const QStringList conflict_copies = conflict_copies_in(output);
+    if (!conflict_copies.isEmpty())
+        emit conflictsKept(kept_versions_message(conflict_copies));
 }
 
 void SyncFolder::push_finished_inplace()
@@ -457,7 +453,6 @@ void SyncFolder::push_finished_inplace()
 void SyncFolder::finish_inplace(State state, const QString& error)
 {
     m_connecting = false;
-    m_first_integration = false;
     set_state_inplace(state, error);
     if (state == Failed && !m_quiet)
         emit failed(error);

@@ -28,5 +28,14 @@ private slots:
     void unsaved_ink_is_flushed_before_integrating();
     void connecting_runs_every_step();
     void quiet_sync_reports_no_failure();
+    void editing_during_merge_saves_afterwards();
+    void editing_during_merge_keeps_both_versions();
+    void failed_merge_still_saves();
+    void tab_closed_and_reopened_during_merge();
+    void reload_waits_for_the_pen();
+    void ink_survives_a_kill_during_merge_data();
+    void ink_survives_a_kill_during_merge();
+    void gui_stays_responsive_during_merge();
+    void settling_twice_makes_one_copy();
     void platform_qml_loads();
 };
