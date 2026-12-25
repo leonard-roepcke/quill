@@ -14,7 +14,9 @@ final class IsolatedSystemReader extends SystemReader {
         this.directory = directory;
     }
 
-    static void install(File directory) {
+    static synchronized void install(File directory) {
+        if (SystemReader.getInstance() instanceof IsolatedSystemReader)
+            return;
         directory.mkdirs();
         SystemReader.setInstance(new IsolatedSystemReader(directory));
         FS.DETECTED.setUserHome(directory);
