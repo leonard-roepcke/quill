@@ -2,6 +2,7 @@ package io.github.leonardroepcke.quill;
 
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
@@ -23,7 +24,8 @@ public final class DocumentSender {
             final Intent intent = new Intent(Intent.ACTION_SEND).setType(typeOf(path))
                     .putExtra(Intent.EXTRA_STREAM, address).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             intent.setClipData(ClipData.newRawUri(file.getName(), address));
-            context.startActivity(Intent.createChooser(intent, file.getName()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            context.startActivity(Intent.createChooser(intent, file.getName()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    .putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, new ComponentName[] { new ComponentName(context, QuillActivity.class) }));
             return true;
         } catch (IOException | IllegalArgumentException | ActivityNotFoundException problem) {
             return false;
