@@ -191,5 +191,7 @@
   "Changed on two devices, both versions kept: %1": "Auf zwei Geräten geändert, beide Versionen behalten: %1",
   "The sync timed out": "Zeitüberschreitung beim Sync",
   "Share PDF": "PDF teilen",
-  "Cannot insert this image": "Dieses Bild kann nicht eingefügt werden"
+  "Cannot insert this image": "Dieses Bild kann nicht eingefügt werden",
+  "Keep proportions": "Seitenverhältnis beibehalten",
+  "Keep proportions while resizing a selection": "Seitenverhältnis beim Skalieren einer Auswahl beibehalten"
 }

@@ -6,6 +6,7 @@ Item {
     readonly property Item view: editor
     property int tool: 0
     property int lassoMode: 0
+    property bool keepAspect: true
     property int insertTemplate: 1
     property var widthIndexes: [1, 1, 1, 1, 1]
     readonly property var palettes: [
@@ -121,6 +122,8 @@ Item {
         penWidth: editor.penWidth
         accentColor: Mn.accent
         eink: Mn.eink
+        keepAspect: Mn.touch && editor.keepAspect
+        penLocksAspect: !Mn.touch
         onGestureUndo: if (!Mn.eink) backend.report(qsTr("Undo"))
         onGestureRedo: if (!Mn.eink) backend.report(qsTr("Redo"))
     }
@@ -148,6 +151,8 @@ Item {
             canvas.selectionRect.width, canvas.selectionRect.height)
         topLimit: toolbar.y + toolbar.height + Mn.s2
         visible: canvas.hasSelection
+        keepAspect: editor.keepAspect
+        onAspectToggled: editor.keepAspect = !editor.keepAspect
         onDuplicateRequested: canvas.duplicateSelection()
         onDeleteRequested: canvas.deleteSelection()
         onDeselectRequested: canvas.clearSelection()

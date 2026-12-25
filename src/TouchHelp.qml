@@ -13,6 +13,7 @@ Rectangle {
         [Icons.highlighter, qsTr("Highlighter")],
         [Icons.eraser, qsTr("Stroke eraser")],
         [Icons.lasso, qsTr("Lasso; freeform or rectangle")],
+        [Icons.aspect, qsTr("Keep proportions while resizing a selection")],
         [Icons.laser, qsTr("Laser pointer")],
         [Icons.addPage, qsTr("Insert or delete pages")],
         [Icons.menu, qsTr("Zoom, open, paste, export and sync")],

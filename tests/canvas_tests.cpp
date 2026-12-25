@@ -1200,6 +1200,21 @@ void CanvasTests::canvas_corner_handles_scale_selection()
     QVERIFY(uniform.width() > wide.width() + 20);
     QVERIFY2(std::abs(uniform.width() / uniform.height() - wide.width() / wide.height()) < 0.02 * wide.width() / wide.height(),
         qPrintable(QString("%1 vs %2").arg(uniform.width() / uniform.height()).arg(wide.width() / wide.height())));
+
+    canvas->set_pen_locks_aspect(false);
+    const QPoint free_corner = item_of(canvas, uniform.bottomRight() + QPointF(pad, pad));
+    tablet_drag(&fixture->window, &pen, straight_path(free_corner, free_corner + QPoint(40, 0), 4), 0.6);
+    const QRectF stretched = bounds_now();
+    QVERIFY(stretched.width() > uniform.width() + 20 / canvas->zoom());
+    QVERIFY(std::abs(stretched.height() - uniform.height()) < 2.0);
+
+    canvas->set_keep_aspect(true);
+    const QPoint locked_corner = item_of(canvas, stretched.bottomRight() + QPointF(pad, pad));
+    tablet_drag(&fixture->window, &pen, straight_path(locked_corner, locked_corner + QPoint(40, 0), 4), 0.6);
+    const QRectF locked = bounds_now();
+    const double ratio = stretched.width() / stretched.height();
+    QVERIFY(locked.height() != stretched.height());
+    QVERIFY(std::abs(locked.width() / locked.height() - ratio) < 0.02 * ratio);
     QCOMPARE(empty_geometry_nodes(canvas), 0);
 }
 
