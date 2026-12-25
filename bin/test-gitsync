@@ -1,0 +1,33 @@
+#!/bin/sh
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+OUT="$ROOT/build/gitsync"
+MAVEN="https://repo1.maven.org/maven2"
+JAVA_VERSION="java@temurin-21.0.13.1+2.0.LTS"
+SOURCES="$ROOT/android/src/io/github/leonardroepcke/quill"
+mkdir -p "$OUT/jars" "$OUT/classes"
+
+fetch() {
+    target="$OUT/jars/$(basename "$1")"
+    [ -f "$target" ] || curl -sSfL -o "$target" "$MAVEN/$1"
+    echo "$2  $target" | sha256sum --check --quiet
+}
+
+run_java() {
+    if command -v mise >/dev/null 2>&1; then
+        mise x "$JAVA_VERSION" -- "$@"
+        return
+    fi
+    "$@"
+}
+
+fetch org/eclipse/jgit/org.eclipse.jgit/5.13.5.202508271544-r/org.eclipse.jgit-5.13.5.202508271544-r.jar 61ce363b10f81e97ca2954368a0f6ddb99d6208a0cf0bae622601bf802f4dd67
+fetch com/googlecode/javaewah/JavaEWAH/1.1.13/JavaEWAH-1.1.13.jar 4c0fda2b1d317750d7ea324e36c70b2bc48310c0aaae67b98df0915d696d7111
+fetch org/slf4j/slf4j-api/1.7.30/slf4j-api-1.7.30.jar cdba07964d1bb40a0761485c6b1e8c2f8fd9eb1d19c53928ac0d7f9510105c57
+
+run_java javac --release 17 -Xlint:all -Werror -d "$OUT/classes" -cp "$OUT/jars/*" \
+    "$SOURCES/GitSync.java" "$SOURCES/GitResult.java" "$SOURCES/GitIdentity.java" "$SOURCES/TreeMerge.java" \
+    "$SOURCES/TokenCredentials.java" "$SOURCES/IsolatedSystemReader.java" \
+    "$ROOT"/tests/java/io/github/leonardroepcke/quill/*.java
+run_java java -cp "$OUT/classes:$OUT/jars/*" io.github.leonardroepcke.quill.GitSyncTest

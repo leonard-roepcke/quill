@@ -1,7 +1,8 @@
 #pragma once
 
+#include "gitrunner.h"
+#include "syncaccount.h"
 #include <QObject>
-#include <QProcess>
 #include <QStringList>
 #include <QTimer>
 #include <memory>
@@ -22,13 +23,15 @@ QString unique_import_path(const QString& folder, const QString& file_name);
 QString commit_message_for(const QStringList& files);
 QStringList split_nul_list(const QByteArray& output);
 QString last_line(const QByteArray& output);
+ImportResult import_file_as(const QString& path, const QString& file_name, const QString& folder);
 ImportResult import_pdf_into(const QString& pdf_path, const QString& folder);
 
-struct DeleteLater {
-    void operator()(QObject* object) const;
+struct RemoteChanges {
+    QStringList files;
+    QStringList conflict_copies;
 };
 
-using ProcessPtr = std::unique_ptr<QProcess, DeleteLater>;
+RemoteChanges parse_remote_changes(const QByteArray& output, const QString& folder);
 
 class SyncFolder : public QObject {
     Q_OBJECT
@@ -37,12 +40,20 @@ class SyncFolder : public QObject {
     Q_PROPERTY(bool isGit READ is_git NOTIFY folderChanged)
     Q_PROPERTY(int state READ state NOTIFY stateChanged)
     Q_PROPERTY(QString lastError READ last_error NOTIFY stateChanged)
+    Q_PROPERTY(bool accountSupported READ account_supported CONSTANT)
+    Q_PROPERTY(QString remoteUrl READ remote_url NOTIFY accountChanged)
+    Q_PROPERTY(QString userName READ user_name NOTIFY accountChanged)
+    Q_PROPERTY(QString authorName READ author_name NOTIFY accountChanged)
+    Q_PROPERTY(QString authorEmail READ author_email NOTIFY accountChanged)
+    Q_PROPERTY(bool hasToken READ has_token NOTIFY accountChanged)
+    Q_PROPERTY(bool connecting READ connecting NOTIFY stateChanged)
 
 public:
     enum State { Idle, Pending, Syncing, Synced, Failed };
     Q_ENUM(State)
 
-    explicit SyncFolder(QString settings_path = default_settings_path(), QObject* parent = nullptr);
+    explicit SyncFolder(QString settings_path = default_settings_path(), QObject* parent = nullptr,
+        std::unique_ptr<GitRunner> runner = default_git_runner());
     ~SyncFolder() override;
 
     QString folder() const;
@@ -50,6 +61,13 @@ public:
     bool is_git() const;
     int state() const;
     QString last_error() const;
+    bool account_supported() const;
+    QString remote_url() const;
+    QString user_name() const;
+    QString author_name() const;
+    QString author_email() const;
+    bool has_token() const;
+    bool connecting() const;
     void set_debounce_inplace(int milliseconds);
     void set_sync_on_exit_inplace(bool enabled);
     ImportResult import_pdf(const QString& pdf_path) const;
@@ -57,28 +75,46 @@ public:
     Q_INVOKABLE void setFolder(const QString& folder);
     Q_INVOKABLE void noteSaved();
     Q_INVOKABLE void syncNow();
+    Q_INVOKABLE void syncQuietly();
+    Q_INVOKABLE QString saveAccount(const QString& remote_url, const QString& user_name, const QString& token,
+        const QString& author_name, const QString& author_email);
+    Q_INVOKABLE void connectRemote();
+    Q_INVOKABLE void forgetToken();
 
 signals:
     void folderChanged();
     void stateChanged();
     void synced();
     void failed(const QString& message);
+    void accountChanged();
+    void aboutToIntegrate();
+    void filesChanged(const QStringList& paths);
+    void conflictsKept(const QString& message);
 
 private:
-    enum class Step { Add, Staged, Commit, Push };
+    enum class Step { Add, Staged, Commit, Push, Connect, Fetch, Integrate };
 
     void run_inplace(Step step, const QStringList& arguments);
-    void step_finished_inplace(int exit_code, QProcess::ExitStatus status);
+    void step_finished_inplace(const GitOutcome& outcome);
     void advance_inplace(Step step, const QByteArray& output);
+    void publish_inplace();
+    void integrate_inplace();
+    void announce_remote_changes_inplace(const QByteArray& output);
+    void push_finished_inplace();
     void finish_inplace(State state, const QString& error);
     void set_state_inplace(State state, const QString& error);
-    void sync_detached() const;
 
     QString m_settings_path;
     QString m_folder;
     QTimer m_debounce;
     QTimer m_timeout;
-    ProcessPtr m_process;
+    std::unique_ptr<GitRunner> m_runner;
+    QString m_account_path;
+    SyncAccount m_account;
+    bool m_running = false;
+    bool m_connecting = false;
+    bool m_first_integration = false;
+    bool m_quiet = false;
     Step m_step = Step::Add;
     State m_state = Idle;
     QString m_error;

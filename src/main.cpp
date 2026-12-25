@@ -13,32 +13,25 @@
 #include "backend.h"
 #include "cli.h"
 #include "colormemory.h"
+#include "documentshare.h"
 #include "einkrender.h"
 #include "inkcanvas.h"
 #include "penoverlay.h"
+#include "storageaccess.h"
 #include "syncfolder.h"
 #include "tabsmodel.h"
 #include "translator.h"
-
 #ifdef Q_OS_ANDROID
-#include "filepicker.h"
+#include <QOpenGLContext>
+#include <QOpenGLFunctions>
+
+#include "android/androidfilepicker.h"
+#include "android/androidservices.h"
 #else
 #include "portalfilepicker.h"
 #endif
 
 namespace {
-
-#ifdef Q_OS_ANDROID
-class StubFilePicker : public FilePicker {
-public:
-    void open_document() override { emit failed(QStringLiteral("File picker is not available")); }
-    void save_notebook(const QString&, const QString&) override { emit failed(QStringLiteral("File picker is not available")); }
-};
-
-using PlatformFilePicker = StubFilePicker;
-#else
-using PlatformFilePicker = PortalFilePicker;
-#endif
 
 void configure_rendering()
 {
@@ -75,6 +68,35 @@ void apply_color_scheme_override()
         QGuiApplication::styleHints()->setColorScheme(Qt::ColorScheme::Dark);
 }
 
+void restore_tabs_inplace(TabsModel* tabs, StorageAccess* storage)
+{
+    if (storage->granted()) {
+        tabs->restore_inplace();
+        return;
+    }
+    tabs->hold_session_inplace();
+    QObject::connect(storage, &StorageAccess::grantedChanged, tabs, &TabsModel::restore_inplace, Qt::SingleShotConnection);
+}
+
+#ifdef Q_OS_ANDROID
+void clear_scissor_before_resolve(QQuickWindow* window)
+{
+    window->beginExternalCommands();
+    if (QOpenGLContext* context = QOpenGLContext::currentContext())
+        context->functions()->glDisable(GL_SCISSOR_TEST);
+    window->endExternalCommands();
+}
+
+void resolve_whole_window(QObject* root)
+{
+    auto* window = qobject_cast<QQuickWindow*>(root);
+    if (!window)
+        return;
+    QObject::connect(window, &QQuickWindow::afterRenderPassRecording, window,
+        [window] { clear_scissor_before_resolve(window); }, Qt::DirectConnection);
+}
+#endif
+
 int run_headless(int argc, char* argv[], const QStringList& arguments)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -97,18 +119,30 @@ int run_gui(int argc, char* argv[], const QString& file)
 
     Translator translator;
     app.installTranslator(&translator);
-    PlatformFilePicker picker;
+#ifdef Q_OS_ANDROID
+    FileBrowser browser(android_places());
+    AndroidFilePicker picker(&browser);
+#else
+    PortalFilePicker picker;
+#endif
+    StorageAccess storage;
+    DocumentShare document_share;
     SyncFolder sync_folder;
     ColorMemory color_memory;
     TabsModel tabs(&picker);
     tabs.set_sync_folder_inplace(&sync_folder);
     QObject::connect(&color_memory, &ColorMemory::saveFailed, &tabs, [&tabs](const QString& message) { tabs.current()->report(message); });
-    tabs.restore_inplace();
+    restore_tabs_inplace(&tabs, &storage);
     if (!file.isEmpty())
         tabs.open(file);
 
     const std::unique_ptr<PenOverlay> pen_overlay = make_pen_overlay();
     InkCanvas::set_shared_pen_overlay(pen_overlay.get());
+
+#ifdef Q_OS_ANDROID
+    AndroidServices services(&tabs, &sync_folder, &storage);
+#endif
+
     qmlRegisterType<InkCanvas>("Quill", 1, 0, "InkCanvas");
     qmlRegisterUncreatableType<DocumentStore>("Quill", 1, 0, "DocumentStore", "Owned by the backend");
 
@@ -122,9 +156,19 @@ int run_gui(int argc, char* argv[], const QString& file)
         [&engine, &tabs] { engine.rootContext()->setContextProperty("backend", tabs.current()); });
     engine.rootContext()->setContextProperty("syncFolder", &sync_folder);
     engine.rootContext()->setContextProperty("colorMemory", &color_memory);
+    engine.rootContext()->setContextProperty("storageAccess", &storage);
+    engine.rootContext()->setContextProperty("documentShare", &document_share);
+#ifdef Q_OS_ANDROID
+    engine.rootContext()->setContextProperty("fileBrowser", &browser);
+#else
+    engine.rootContext()->setContextProperty("fileBrowser", nullptr);
+#endif
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;
+#ifdef Q_OS_ANDROID
+    resolve_whole_window(engine.rootObjects().first());
+#endif
     return app.exec();
 }
 

@@ -40,6 +40,12 @@ bool InkCanvas::pasteImage()
     return insert_images_inplace(images_from_mime(*mime), paste_point()) > 0;
 }
 
+bool InkCanvas::insertImageFile(const QString& path)
+{
+    const QImage image(path);
+    return !image.isNull() && insert_images_inplace({ image }, paste_point()) > 0;
+}
+
 QPointF InkCanvas::paste_point() const
 {
     if (m_pointer_point && page_for_point(*m_pointer_point) >= 0)

@@ -194,6 +194,7 @@ public:
     Q_INVOKABLE void fitWidth();
     Q_INVOKABLE void zoomBy(qreal factor, QPointF anchor);
     Q_INVOKABLE bool pasteImage();
+    Q_INVOKABLE bool insertImageFile(const QString& path);
     int insert_images_inplace(const std::vector<QImage>& images, QPointF item_point);
     QPointF paste_point() const;
 

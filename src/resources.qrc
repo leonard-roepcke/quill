@@ -30,6 +30,10 @@
         <file alias="SyncSettings.qml">SyncSettings.qml</file>
         <file alias="OverflowButton.qml">OverflowButton.qml</file>
         <file alias="FolderBar.qml">FolderBar.qml</file>
+        <file alias="FileBrowser.qml">FileBrowser.qml</file>
+        <file alias="MnField.qml">MnField.qml</file>
+        <file alias="StorageAccessNotice.qml">StorageAccessNotice.qml</file>
+        <file alias="SyncAccount.qml">SyncAccount.qml</file>
         <file alias="fonts/Outfit-Regular.ttf">fonts/Outfit-Regular.ttf</file>
         <file alias="fonts/Outfit-Medium.ttf">fonts/Outfit-Medium.ttf</file>
         <file alias="fonts/Outfit-SemiBold.ttf">fonts/Outfit-SemiBold.ttf</file>

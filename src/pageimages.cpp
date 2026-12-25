@@ -15,6 +15,8 @@ bool listed(const std::vector<std::uint64_t>& ids, std::uint64_t id)
 
 QImage image_from_url(const QUrl& url)
 {
+    if (url.scheme() == "content")
+        return QImage(url.toString(QUrl::FullyEncoded));
     if (!url.isLocalFile())
         return {};
     return QImage(url.toLocalFile());

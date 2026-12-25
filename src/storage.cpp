@@ -1,6 +1,7 @@
 #include "storage.h"
 
 #include "pdfengine.h"
+#include "systemfiles.h"
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -241,11 +242,18 @@ std::optional<Document> load_pdf(const QString& pdf_path)
     return document_from_pdf_sizes(pdf_path, info->page_sizes_pt);
 }
 
+#ifdef Q_OS_ANDROID
+QString state_directory()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+}
+#else
 QString state_directory()
 {
     const QString xdg = qEnvironmentVariable("XDG_STATE_HOME");
     return (xdg.isEmpty() ? QDir::homePath() + "/.local/state" : xdg) + "/quill";
 }
+#endif
 
 }
 
@@ -384,6 +392,7 @@ std::optional<Document> load_document(const QString& path)
 
 std::optional<QString> write_file_atomically(const QString& path, const QByteArray& bytes)
 {
+    const bool is_new = !QFileInfo::exists(path);
     QDir().mkpath(QFileInfo(path).absolutePath());
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly))
@@ -394,6 +403,8 @@ std::optional<QString> write_file_atomically(const QString& path, const QByteArr
     }
     if (!file.commit())
         return QObject::tr("Cannot save %1: %2").arg(path, file.errorString());
+    if (is_new)
+        announce_written_file(path);
     return std::nullopt;
 }
 
@@ -409,11 +420,18 @@ QString default_recent_path()
     return state_directory() + "/recent.json";
 }
 
+#ifdef Q_OS_ANDROID
+QString default_notebook_directory()
+{
+    return QStringLiteral("/storage/emulated/0/Documents/Quill");
+}
+#else
 QString default_notebook_directory()
 {
     const QString documents = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
     return (documents.isEmpty() ? QDir::homePath() : documents) + "/Quill";
 }
+#endif
 
 QString unique_notebook_path(const QString& directory, const QString& stem)
 {
