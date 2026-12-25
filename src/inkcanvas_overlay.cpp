@@ -5,10 +5,12 @@
 #include <QTabletEvent>
 #include <algorithm>
 #include <limits>
+#include <utility>
 
 namespace {
 
 constexpr OverlayTiming overlay_timing {.idle_ms = 600, .dwell_ms = 80, .frame_timeout_ms = 500};
+constexpr int recovery_grace_ms = 150;
 constexpr int max_missed_strokes = 3;
 constexpr auto no_frame = std::numeric_limits<std::uint64_t>::max();
 
@@ -44,6 +46,9 @@ void InkCanvas::overlay_attach_inplace()
     m_overlay_timer.setSingleShot(true);
     m_overlay_timer.setTimerType(Qt::PreciseTimer);
     connect(&m_overlay_timer, &QTimer::timeout, this, [this] { overlay_event_inplace(OverlayEvent::Tick); });
+    m_recovery_timer.setSingleShot(true);
+    m_recovery_timer.setInterval(recovery_grace_ms);
+    connect(&m_recovery_timer, &QTimer::timeout, this, &InkCanvas::overlay_recover_inplace);
     connect(m_overlay.overlay, &PenOverlay::sampled, this, &InkCanvas::overlay_samples_inplace);
     connect(m_overlay.overlay, &PenOverlay::availableChanged, this, [this] {
         m_overlay.misses = 0;
@@ -162,6 +167,7 @@ void InkCanvas::overlay_sample_inplace(const PenSample& sample)
     }
     if (!m_overlay.drawing)
         return;
+    m_overlay.delivered.back().end_ms = sample.time_ms;
     if (sample.phase == SamplePhase::Move) {
         pointer_move_inplace(item_point, sample.pressure);
         return;
@@ -172,11 +178,12 @@ void InkCanvas::overlay_sample_inplace(const PenSample& sample)
 void InkCanvas::overlay_begin_inplace(const PenSample& sample, QPointF item_point)
 {
     m_overlay.misses = 0;
-    m_overlay.heard_since_press = true;
     overlay_finish_inplace();
-    if (pointer_active() || m_overlay.state.phase == OverlayPhase::Off)
+    const TimeSpan begin {sample.time_ms, sample.time_ms};
+    if (overlaps_any(m_overlay.recovered, begin) || pointer_active() || m_overlay.state.phase == OverlayPhase::Off)
         return;
     m_overlay.drawing = true;
+    m_overlay.delivered = with_span(std::move(m_overlay.delivered), begin);
     m_modifiers = {};
     pointer_press_inplace(item_point, sample.pressure, sample.eraser ? PointerRole::Erase : PointerRole::Draw);
     overlay_event_inplace(sample.eraser ? OverlayEvent::LiveStart : OverlayEvent::PenDown);
@@ -194,20 +201,65 @@ void InkCanvas::overlay_finish_inplace()
 bool InkCanvas::overlay_swallows_inplace(const QTabletEvent& event)
 {
     if (event.type() == QEvent::TabletPress) {
-        m_overlay.heard_since_press = m_overlay.drawing;
         m_overlay.swallowing = m_overlay.state.phase != OverlayPhase::Off && !m_tablet_drawing
             && accepts_pen_at(event.scenePosition())
             && region_contains(m_overlay.region, event.scenePosition() * pixel_ratio());
+        m_overlay.swallowed.clear();
+        if (m_overlay.swallowing)
+            m_overlay.swallowed.push_back(swallowed_sample(event));
         return m_overlay.swallowing;
     }
     if (!m_overlay.swallowing)
         return false;
+    m_overlay.swallowed.push_back(swallowed_sample(event));
     if (event.type() != QEvent::TabletRelease)
         return true;
     m_overlay.swallowing = false;
-    m_overlay.misses += m_overlay.heard_since_press ? 0 : 1;
-    overlay_refresh_inplace();
+    m_overlay.unconfirmed.push_back(std::move(m_overlay.swallowed));
+    m_overlay.swallowed = {};
+    m_recovery_timer.start();
     return true;
+}
+
+PenSample InkCanvas::swallowed_sample(const QTabletEvent& event) const
+{
+    const bool press = event.type() == QEvent::TabletPress;
+    const bool side_button = press && event.button() != Qt::LeftButton;
+    const SamplePhase phase = press ? SamplePhase::Begin
+        : event.type() == QEvent::TabletMove ? SamplePhase::Move
+                                             : SamplePhase::End;
+    return {phase, side_button || event.pointerType() == QPointingDevice::PointerType::Eraser,
+        event.scenePosition() * pixel_ratio(), static_cast<float>(event.pressure()), static_cast<qint64>(event.timestamp())};
+}
+
+void InkCanvas::overlay_recover_inplace()
+{
+    m_overlay.unconfirmed = unmatched_strokes(std::move(m_overlay.unconfirmed), m_overlay.delivered);
+    if (m_overlay.unconfirmed.empty())
+        return;
+    if (pointer_active()) {
+        m_recovery_timer.start();
+        return;
+    }
+    const std::vector<std::vector<PenSample>> strokes = std::exchange(m_overlay.unconfirmed, {});
+    for (const std::vector<PenSample>& stroke : strokes)
+        overlay_replay_inplace(stroke);
+    m_overlay.misses += static_cast<int>(strokes.size());
+    overlay_refresh_inplace();
+}
+
+void InkCanvas::overlay_replay_inplace(const std::vector<PenSample>& stroke)
+{
+    m_overlay.recovered = with_span(std::move(m_overlay.recovered), span_of(stroke));
+    for (const PenSample& sample : stroke) {
+        const QPointF item_point = mapFromScene(sample.position_px / pixel_ratio());
+        if (sample.phase == SamplePhase::Begin)
+            pointer_press_inplace(item_point, sample.pressure, sample.eraser ? PointerRole::Erase : PointerRole::Draw);
+        if (sample.phase == SamplePhase::Move)
+            pointer_move_inplace(item_point, sample.pressure);
+    }
+    pointer_release_inplace();
+    overlay_event_inplace(OverlayEvent::ContentChanged);
 }
 
 void InkCanvas::overlay_frame_swapped_inplace()

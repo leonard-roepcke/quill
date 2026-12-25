@@ -6,6 +6,7 @@
 #include "overlaystate.h"
 #include "penoverlay.h"
 #include "strokegeometry.h"
+#include "strokerecovery.h"
 #include "touchgestures.h"
 #include <QColor>
 #include <QElapsedTimer>
@@ -113,7 +114,10 @@ struct OverlayLink {
     OverlayRegion region;
     bool drawing = false;
     bool swallowing = false;
-    bool heard_since_press = false;
+    std::vector<PenSample> swallowed;
+    std::vector<std::vector<PenSample>> unconfirmed;
+    std::vector<TimeSpan> delivered;
+    std::vector<TimeSpan> recovered;
     int misses = 0;
     std::uint64_t synced_frames = 0;
     std::atomic<std::uint64_t> awaited_frame = 0;
@@ -296,6 +300,9 @@ private:
     void overlay_begin_inplace(const PenSample& sample, QPointF item_point);
     void overlay_finish_inplace();
     bool overlay_swallows_inplace(const QTabletEvent& event);
+    void overlay_recover_inplace();
+    void overlay_replay_inplace(const std::vector<PenSample>& stroke);
+    PenSample swallowed_sample(const QTabletEvent& event) const;
     void overlay_frame_swapped_inplace();
     bool overlay_wanted() const;
     bool overlay_owned() const;
@@ -373,6 +380,7 @@ private:
     bool m_eink = false;
     OverlayLink m_overlay;
     QTimer m_overlay_timer;
+    QTimer m_recovery_timer;
     qint64 m_last_input_ms = 0;
 
     std::set<int> m_dirty_pages;

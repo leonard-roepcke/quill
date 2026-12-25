@@ -37,6 +37,7 @@ public final class OnyxPen {
     private static final int SAMPLE_END = 2;
     private static final long HOVER_INTERVAL_MS = 100;
     private static final long SURFACE_RETRY_MS = 200;
+    private static final long CLOCK_MATCH_MS = 10000;
     private static final float FALLBACK_MAX_PRESSURE = 4096f;
     private static final UpdateMode GESTURE_MODE = UpdateMode.ANIMATION_QUALITY;
     private static final Rect NO_EXCLUSION = new Rect(0, 0, 1, 1);
@@ -313,7 +314,17 @@ public final class OnyxPen {
 
     private void forward(int phase, boolean eraser, TouchPoint point) {
         float pressure = Math.max(0f, Math.min(1f, point.pressure / maxPressure));
-        sampled(phase, eraser, point.x, point.y, pressure, point.timestamp);
+        sampled(phase, eraser, point.x, point.y, pressure, uptimeOf(point.timestamp));
+    }
+
+    private static long uptimeOf(long timestamp) {
+        long uptime = SystemClock.uptimeMillis();
+        for (long now : new long[] {uptime, SystemClock.elapsedRealtime(), System.currentTimeMillis()}) {
+            if (Math.abs(now - timestamp) < CLOCK_MATCH_MS) {
+                return uptime - now + timestamp;
+            }
+        }
+        return uptime;
     }
 
     private final class Callback extends RawInputCallback {
