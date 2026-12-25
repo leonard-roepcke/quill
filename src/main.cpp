@@ -13,6 +13,7 @@
 #include "cli.h"
 #include "colormemory.h"
 #include "inkcanvas.h"
+#include "platform.h"
 #include "portalfilepicker.h"
 #include "syncfolder.h"
 #include "tabsmodel.h"
@@ -55,6 +56,12 @@ void apply_color_scheme_override()
         QGuiApplication::styleHints()->setColorScheme(Qt::ColorScheme::Dark);
 }
 
+void apply_platform_hints(const Platform& platform)
+{
+    if (platform.eink())
+        QGuiApplication::styleHints()->setCursorFlashTime(0);
+}
+
 int run_headless(int argc, char* argv[], const QStringList& arguments)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -74,6 +81,8 @@ int run_gui(int argc, char* argv[], const QString& file)
     QQuickStyle::setStyle("Basic");
     load_fonts();
     apply_color_scheme_override();
+    Platform platform;
+    apply_platform_hints(platform);
 
     Translator translator;
     app.installTranslator(&translator);
@@ -93,6 +102,7 @@ int run_gui(int argc, char* argv[], const QString& file)
     QQmlApplicationEngine engine;
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
     QObject::connect(&app, &QGuiApplication::aboutToQuit, &tabs, &TabsModel::flushAll);
+    engine.rootContext()->setContextProperty("platform", &platform);
     engine.rootContext()->setContextProperty("translator", &translator);
     engine.rootContext()->setContextProperty("tabs", &tabs);
     engine.rootContext()->setContextProperty("backend", tabs.current());
