@@ -1390,7 +1390,7 @@ void InkCanvas::stroke_commit_inplace()
     m_live.stroke = {};
     m_live.vertices.clear();
     m_live.cap.clear();
-    update();
+    update_when_quiet_inplace();
 }
 
 void InkCanvas::hold_track_inplace(QPointF item_point)
@@ -1914,7 +1914,7 @@ void InkCanvas::page_changed_inplace(int page)
 {
     m_dirty_pages.insert(page);
     overlay_event_inplace(OverlayEvent::ContentChanged);
-    update();
+    update_when_quiet_inplace();
     if (page != m_selection.page || m_selection.dragging || m_handle.active || !m_store)
         return;
     const Selection selection = selection_of(page, m_selection.ids);
@@ -2026,7 +2026,7 @@ void InkCanvas::raster_ready_inplace(const QString& path, int page, float pixels
         raster.pending = image;
         raster.pending_ppp = pixels_per_point;
         overlay_event_inplace(OverlayEvent::BackgroundChanged);
-        update();
+        update_when_quiet_inplace();
     }
 }
 

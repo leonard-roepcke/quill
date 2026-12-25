@@ -110,6 +110,13 @@ void InkCanvas::overlay_apply_inplace(const OverlayActions& actions)
     update();
 }
 
+void InkCanvas::update_when_quiet_inplace()
+{
+    const OverlayPhase phase = m_overlay.state.phase;
+    if (phase != OverlayPhase::Writing && phase != OverlayPhase::Settling)
+        update();
+}
+
 void InkCanvas::overlay_schedule_inplace()
 {
     if (m_overlay.state.deadline_ms < 0) {
@@ -196,6 +203,8 @@ void InkCanvas::overlay_finish_inplace()
     m_overlay.drawing = false;
     pointer_release_inplace();
     overlay_event_inplace(OverlayEvent::PenUp);
+    if (m_tool == Tool::Highlighter)
+        overlay_event_inplace(OverlayEvent::BackgroundChanged);
 }
 
 bool InkCanvas::overlay_swallows_inplace(const QTabletEvent& event)

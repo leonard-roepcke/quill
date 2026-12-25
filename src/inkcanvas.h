@@ -321,6 +321,7 @@ private:
     void gesture_start_inplace();
     void gesture_end_inplace();
     void repaint_inplace();
+    void update_when_quiet_inplace();
 
     void document_reset_inplace();
     void pages_changed_inplace();

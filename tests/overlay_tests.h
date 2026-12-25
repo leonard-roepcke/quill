@@ -9,6 +9,8 @@ private slots:
     void state_arms_only_after_the_frame_is_shown();
     void state_never_refreshes_while_writing();
     void state_next_pen_down_restarts_idle_delay();
+    void state_idle_pen_keeps_firmware_ink();
+    void state_new_background_is_shown_once_pen_rests();
     void state_content_change_releases_then_rearms();
     void state_pen_down_during_handover_inks_at_once();
     void state_live_gesture_ends_with_one_quality_refresh();
@@ -26,6 +28,7 @@ private slots:
     void overlay_eraser_tool_and_lasso_use_qt_input();
     void overlay_hold_snaps_shape();
     void overlay_stays_silent_while_writing();
+    void overlay_highlighter_hands_over_once_pen_rests();
     void overlay_undo_releases_and_rearms();
     void overlay_style_follows_tool_zoom_and_keeps_color();
     void overlay_popup_blocks_canvas();

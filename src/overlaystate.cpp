@@ -29,8 +29,19 @@ OverlayStep handed_over(OverlayStep step, qint64 now_ms, const OverlayTiming& ti
 {
     step.actions.release = !is_released(step.state.phase);
     step.actions.request_frame = true;
+    step.state.stale = false;
     step.state.phase = OverlayPhase::Handover;
     step.state.deadline_ms = now_ms + timing.frame_timeout_ms;
+    return step;
+}
+
+OverlayStep settled(OverlayStep step, qint64 now_ms, const OverlayTiming& timing)
+{
+    if (step.state.stale)
+        return handed_over(step, now_ms, timing);
+    step.state.phase = OverlayPhase::Armed;
+    step.state.deadline_ms = -1;
+    step.actions.request_frame = true;
     return step;
 }
 
@@ -47,6 +58,7 @@ OverlayStep on_disable(OverlayStep step, qint64 now_ms, const OverlayTiming& tim
         return step;
     step.state.phase = OverlayPhase::Off;
     step.state.deadline_ms = step.state.fast_ending ? now_ms + timing.frame_timeout_ms : -1;
+    step.state.stale = false;
     step.actions.close = true;
     step.actions.request_frame = true;
     return step;
@@ -74,6 +86,7 @@ OverlayStep on_live_start(OverlayStep step)
         return step;
     step.actions.release = !is_released(step.state.phase);
     step.actions.request_frame = true;
+    step.state.stale = false;
     step.state.phase = OverlayPhase::Live;
     return step;
 }
@@ -113,6 +126,7 @@ OverlayStep on_background_changed(OverlayStep step, qint64 now_ms, const Overlay
 {
     if (is_released(step.state.phase))
         return on_content_changed(step, now_ms, timing);
+    step.state.stale = step.state.phase != OverlayPhase::Off;
     if (step.state.phase != OverlayPhase::Armed)
         return step;
     step.state.phase = OverlayPhase::Settling;
@@ -140,7 +154,7 @@ OverlayStep on_tick(OverlayStep step, qint64 now_ms, const OverlayTiming& timing
     if (step.state.deadline_ms < 0 || now_ms < step.state.deadline_ms)
         return step;
     if (step.state.phase == OverlayPhase::Settling)
-        return handed_over(step, now_ms, timing);
+        return settled(step, now_ms, timing);
     if (step.state.phase == OverlayPhase::Dwelling)
         return armed_as(step, OverlayPhase::Armed);
     return on_frame_presented(step, now_ms, timing);

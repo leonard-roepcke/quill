@@ -28,6 +28,7 @@ struct OverlayState {
     qint64 deadline_ms = -1;
     bool fast = false;
     bool fast_ending = false;
+    bool stale = false;
 
     bool operator==(const OverlayState&) const = default;
 };

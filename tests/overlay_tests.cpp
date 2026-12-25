@@ -245,14 +245,35 @@ void OverlayTests::state_next_pen_down_restarts_idle_delay()
     QCOMPARE(lifted.state.deadline_ms, 1000 + timing.idle_ms);
     QCOMPARE(lifted.actions, OverlayActions {});
     const OverlayStep background = overlay_step(lifted.state, OverlayEvent::BackgroundChanged, 1100, timing);
-    QCOMPARE(background.state, lifted.state);
-    const OverlayStep resumed = overlay_step(lifted.state, OverlayEvent::PenDown, 1200, timing);
+    QCOMPARE(background.state.deadline_ms, lifted.state.deadline_ms);
+    const OverlayStep resumed = overlay_step(background.state, OverlayEvent::PenDown, 1200, timing);
     QCOMPARE(resumed.actions, OverlayActions {});
     QCOMPARE(resumed.state.deadline_ms, -1);
     const OverlayStep lifted_again = overlay_step(resumed.state, OverlayEvent::PenUp, 1500, timing);
     const OverlayStep idle = overlay_step(lifted_again.state, OverlayEvent::Tick, 1500 + timing.idle_ms, timing);
     QCOMPARE(idle.state.phase, OverlayPhase::Handover);
     QVERIFY(idle.actions.release && idle.actions.request_frame);
+}
+
+void OverlayTests::state_idle_pen_keeps_firmware_ink()
+{
+    const OverlayTiming timing;
+    const OverlayStep lifted = overlay_step(in_phase(OverlayPhase::Writing), OverlayEvent::PenUp, 1000, timing);
+    const OverlayStep idle = overlay_step(lifted.state, OverlayEvent::Tick, 1000 + timing.idle_ms, timing);
+    QCOMPARE(idle.state, in_phase(OverlayPhase::Armed));
+    QCOMPARE(idle.actions, OverlayActions {.request_frame = true});
+    QCOMPARE(overlay_step(idle.state, OverlayEvent::FramePresented, 1700, timing).actions, OverlayActions {});
+}
+
+void OverlayTests::state_new_background_is_shown_once_pen_rests()
+{
+    const OverlayTiming timing;
+    const OverlayStep loaded = overlay_step(in_phase(OverlayPhase::Writing), OverlayEvent::BackgroundChanged, 900, timing);
+    QCOMPARE(loaded.actions, OverlayActions {});
+    const OverlayStep lifted = overlay_step(loaded.state, OverlayEvent::PenUp, 1000, timing);
+    const OverlayStep idle = overlay_step(lifted.state, OverlayEvent::Tick, 1000 + timing.idle_ms, timing);
+    QCOMPARE(idle.actions, (OverlayActions {.release = true, .request_frame = true}));
+    QVERIFY(!idle.state.stale);
 }
 
 void OverlayTests::state_content_change_releases_then_rearms()
@@ -315,6 +336,7 @@ void OverlayTests::state_missing_frame_does_not_block_ink()
 void OverlayTests::ink_gray_keeps_highlighter_light()
 {
     QCOMPARE(overlay_color(Qt::black, OverlayPen::Pen), QColor(0, 0, 0));
+    QCOMPARE(overlay_color(QColor("#111111"), OverlayPen::Pen), QColor(0, 0, 0));
     QCOMPARE(overlay_color(QColor(0, 0, 0, 0x66), OverlayPen::Highlighter), QColor(153, 153, 153));
     const QColor blue = overlay_color(QColor("#1f5fd6"), OverlayPen::Pen);
     QVERIFY(blue.red() == blue.green() && blue.green() == blue.blue());
@@ -520,17 +542,33 @@ void OverlayTests::overlay_stays_silent_while_writing()
     auto fixture = make_fixture(1);
     QVERIFY(fixture);
     fixture->overlay.modes.clear();
+    QTest::qWait(100);
+    present_inplace(*fixture);
+    QSignalSpy redraws(&fixture->gpu->control, &QQuickRenderControl::sceneChanged);
     for (int i = 0; i < 6; ++i) {
         emit fixture->overlay.sampled(pen_samples(wave(QPointF(100, 200 + i * 40))));
-        present_inplace(*fixture);
         QTest::qWait(150);
     }
+    QCOMPARE(redraws.count(), 0);
     QCOMPARE(strokes_of(*fixture).size(), 6u);
     QVERIFY(fixture->overlay.modes.empty());
     QCOMPARE(fixture->overlay.refreshes, 0);
+    QTRY_VERIFY_WITH_TIMEOUT(redraws.count() > 0, 1500);
+    present_inplace(*fixture);
+    QTest::qWait(700);
+    QVERIFY(fixture->overlay.modes.empty());
+}
+
+void OverlayTests::overlay_highlighter_hands_over_once_pen_rests()
+{
+    auto fixture = make_fixture(1);
+    QVERIFY(fixture);
+    fixture->canvas->set_tool(static_cast<int>(Tool::Highlighter));
+    QVERIFY(arm_inplace(*fixture));
+    emit fixture->overlay.sampled(pen_samples(wave(QPointF(120, 300))));
+    QCOMPARE(fixture->overlay.mode, OverlayMode::Inking);
     QTRY_COMPARE_WITH_TIMEOUT(fixture->overlay.mode, OverlayMode::Listening, 1500);
     QVERIFY(arm_inplace(*fixture));
-    QCOMPARE(fixture->overlay.modes, (std::vector<OverlayMode> {OverlayMode::Listening, OverlayMode::Inking}));
 }
 
 void OverlayTests::overlay_undo_releases_and_rearms()

@@ -2,6 +2,12 @@
 
 #include <algorithm>
 
+namespace {
+
+constexpr int solid_ink_gray = 64;
+
+}
+
 bool region_contains(const OverlayRegion& region, QPointF position_px)
 {
     const auto holds = [position_px](const QRect& rect) { return QRectF(rect).contains(position_px); };
@@ -17,7 +23,8 @@ bool region_is_open(const OverlayRegion& region)
 QColor overlay_color(const QColor& color, OverlayPen pen)
 {
     const int gray = qGray(color.rgb());
-    const int shown = pen == OverlayPen::Highlighter ? 255 - (255 - gray) * color.alpha() / 255 : gray;
+    const int solid = gray < solid_ink_gray ? 0 : gray;
+    const int shown = pen == OverlayPen::Highlighter ? 255 - (255 - gray) * color.alpha() / 255 : solid;
     return QColor(shown, shown, shown);
 }
 
