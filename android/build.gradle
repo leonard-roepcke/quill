@@ -80,7 +80,10 @@ android {
                 '**/libplugins_tls_*',
                 '**/libplugins_qmltooling_*',
                 '**/libplugins_networkinformation_*',
-                '**/libplugins_sqldrivers_*'
+                '**/libplugins_sqldrivers_*',
+                '**/libplugins_platforms_qoffscreen_*',
+                '**/libplugins_platforms_qminimal_*',
+                '**/libneopen_jni.so'
             ]
         }
         resources {

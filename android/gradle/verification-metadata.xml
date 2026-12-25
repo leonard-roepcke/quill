@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<verification-metadata xmlns="https://schema.gradle.org/dependency-verification" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="https://schema.gradle.org/dependency-verification https://schema.gradle.org/dependency-verification/dependency-verification-1.3.xsd">
+   <configuration>
+      <verify-metadata>true</verify-metadata>
+      <verify-signatures>false</verify-signatures>
+      <trusted-artifacts>
+         <trust group="^(?!com[.]onyx).*" regex="true"/>
+      </trusted-artifacts>
+   </configuration>
+   <components>
+      <component group="com.onyx.android.sdk" name="onyxsdk-base" version="1.8.10">
+         <artifact name="onyxsdk-base-1.8.10.aar">
+            <sha256 value="89bedfc14fcae82ff4d01c2edf453e3854cf42b3c2d5a8336b1837143f1635ec"/>
+         </artifact>
+         <artifact name="onyxsdk-base-1.8.10.module">
+            <sha256 value="7d4b0d316bb32e8a485d02f8b77e925e7b53d7ec4fc4f7fadd0bba233cdb500f"/>
+         </artifact>
+      </component>
+      <component group="com.onyx.android.sdk" name="onyxsdk-baselite" version="1.1.2">
+         <artifact name="onyxsdk-baselite-1.1.2.aar">
+            <sha256 value="9af223aff0a549d89f01fc087774806a6077ee70385244d057dd48eb2d6b91ba"/>
+         </artifact>
+         <artifact name="onyxsdk-baselite-1.1.2.module">
+            <sha256 value="3a539154014b44df157bce0f303e7098edac21e9c7749ecec8190ebc41f4413a"/>
+         </artifact>
+      </component>
+      <component group="com.onyx.android.sdk" name="onyxsdk-commons-io" version="2.5">
+         <artifact name="onyxsdk-commons-io-2.5.aar">
+            <sha256 value="06d82ebe2179023648cff198ff8bc3cef058d0bb5d8e43b5f5cb0d44b7443813"/>
+         </artifact>
+         <artifact name="onyxsdk-commons-io-2.5.pom">
+            <sha256 value="6505d6e323786045742cdc1e27f7a6fb8a64f76ad1cf2d6c32de57f3113e6e98"/>
+         </artifact>
+      </component>
+      <component group="com.onyx.android.sdk" name="onyxsdk-device" version="1.3.7">
+         <artifact name="onyxsdk-device-1.3.7.aar">
+            <sha256 value="d313a58f2f5acaf8ac4b4879bedf7e3b2f9f9fea10a1c51be0a9cb5c01c44895"/>
+         </artifact>
+         <artifact name="onyxsdk-device-1.3.7.module">
+            <sha256 value="d8c95d535febf2615c2920749809d8b0b76597abf7c9da8af0f25911496caf66"/>
+         </artifact>
+      </component>
+      <component group="com.onyx.android.sdk" name="onyxsdk-geometry" version="1.1.8">
+         <artifact name="onyxsdk-geometry-1.1.8.aar">
+            <sha256 value="b95b15d3719f8458fbf2c4948dcbbc81b642c15775b240e1d689d8a182476c2c"/>
+         </artifact>
+         <artifact name="onyxsdk-geometry-1.1.8.module">
+            <sha256 value="aac4a89b8ddc36bb6ed536d3aeb1c03357d4e6b587e27245cabe2dc8bb3079f6"/>
+         </artifact>
+      </component>
+      <component group="com.onyx.android.sdk" name="onyxsdk-pen" version="1.5.9">
+         <artifact name="onyxsdk-pen-1.5.9.aar">
+            <sha256 value="bca72b453ab1abd323aa8f16a241937e6199731657855b850c7f2c9c15054ce0"/>
+         </artifact>
+         <artifact name="onyxsdk-pen-1.5.9.module">
+            <sha256 value="c917c024de53596823902530bbe08d33eef987ea33579a687dbec66dd3781bba"/>
+         </artifact>
+      </component>
+      <component group="com.onyx.android.sdk" name="onyxsdk-penbrush" version="1.1.2">
+         <artifact name="onyxsdk-penbrush-1.1.2.aar">
+            <sha256 value="319e0b29cbadfb76886424d0898baa2ee7f29b0e2e4407cae50777392f007ff1"/>
+         </artifact>
+         <artifact name="onyxsdk-penbrush-1.1.2.module">
+            <sha256 value="c221e6e864930952f25419971ad0c4690a7ef4ba6142b703992c131abd3c2b6f"/>
+         </artifact>
+      </component>
+      <component group="com.onyx.android.sdk" name="onyxsdk-pennative" version="1.0.5">
+         <artifact name="onyxsdk-pennative-1.0.5.aar">
+            <sha256 value="44923b7fcd983bb9ea5139635d9f578c1c621c5dc4a1a0e38cfc0e66e2107d9e"/>
+         </artifact>
+         <artifact name="onyxsdk-pennative-1.0.5.pom">
+            <sha256 value="f16286ee18f5b30bd71519d3347dfe1811d5e1dbd1018ba9b0e5ffea93bfb2dd"/>
+         </artifact>
+      </component>
+   </components>
+</verification-metadata>
