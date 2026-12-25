@@ -2,6 +2,7 @@
 
 #include "backend.h"
 #include "filepicker.h"
+#include "heldsaves.h"
 #include "syncfolder.h"
 #include <QAbstractListModel>
 #include <QPointer>
@@ -90,6 +91,9 @@ private:
     int index_of(const Backend* backend) const;
     int index_of_key(const QString& key, const Backend* except) const;
     void append_tab_inplace();
+    void hold_saves_inplace();
+    void integration_finished_inplace();
+    void settle_saves_inplace();
     void reload_inplace(const QStringList& paths);
     void attach_sync_inplace(Backend* backend);
     void remove_tab_inplace(int index);
@@ -108,5 +112,8 @@ private:
     int m_current = 0;
     bool m_restoring = false;
     bool m_session_held = false;
+    HeldSaves m_held_saves;
+    bool m_integrating = false;
+    QTimer m_settle_timer;
     QTimer m_save_timer;
 };

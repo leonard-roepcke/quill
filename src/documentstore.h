@@ -6,6 +6,8 @@
 #include <QRectF>
 #include <QTransform>
 #include <QTimer>
+#include <functional>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -39,6 +41,7 @@ class DocumentStore : public QObject {
     Q_PROPERTY(bool canUndo READ can_undo NOTIFY historyChanged)
     Q_PROPERTY(bool canRedo READ can_redo NOTIFY historyChanged)
 public:
+    using SaveFunction = std::function<std::optional<QString>(const Document&)>;
     explicit DocumentStore(QObject* parent = nullptr);
     ~DocumentStore() override;
     const Document& document() const;
@@ -46,6 +49,9 @@ public:
     bool can_undo() const;
     bool can_redo() const;
     bool dirty() const;
+    bool being_edited() const;
+    void set_save_function_inplace(SaveFunction save);
+    void set_edit_probe_inplace(std::function<bool()> probe);
     void reset_inplace(Document document);
     std::uint64_t add_stroke_inplace(int page, Stroke stroke);
     void remove_strokes_inplace(int page, const std::vector<std::uint64_t>& ids);
@@ -85,4 +91,6 @@ private:
     std::vector<Command> m_redo;
     QTimer m_autosave;
     bool m_dirty = false;
+    SaveFunction m_save;
+    std::function<bool()> m_edit_probe;
 };

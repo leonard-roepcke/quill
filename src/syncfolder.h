@@ -26,12 +26,8 @@ QString last_line(const QByteArray& output);
 ImportResult import_file_as(const QString& path, const QString& file_name, const QString& folder);
 ImportResult import_pdf_into(const QString& pdf_path, const QString& folder);
 
-struct RemoteChanges {
-    QStringList files;
-    QStringList conflict_copies;
-};
-
-RemoteChanges parse_remote_changes(const QByteArray& output, const QString& folder);
+QStringList conflict_copies_in(const QByteArray& output);
+QString kept_versions_message(const QStringList& conflict_copies);
 
 class SyncFolder : public QObject {
     Q_OBJECT
@@ -88,7 +84,7 @@ signals:
     void failed(const QString& message);
     void accountChanged();
     void aboutToIntegrate();
-    void filesChanged(const QStringList& paths);
+    void integrationFinished();
     void conflictsKept(const QString& message);
 
 private:
@@ -99,7 +95,7 @@ private:
     void advance_inplace(Step step, const QByteArray& output);
     void publish_inplace();
     void integrate_inplace();
-    void announce_remote_changes_inplace(const QByteArray& output);
+    void announce_conflicts_inplace(const QByteArray& output);
     void push_finished_inplace();
     void finish_inplace(State state, const QString& error);
     void set_state_inplace(State state, const QString& error);
@@ -113,7 +109,6 @@ private:
     SyncAccount m_account;
     bool m_running = false;
     bool m_connecting = false;
-    bool m_first_integration = false;
     bool m_quiet = false;
     Step m_step = Step::Add;
     State m_state = Idle;

@@ -44,6 +44,7 @@ public final class GitSyncTest {
         check("keeps the PDF beside a conflicting sidecar", GitSyncTest::keepsPdfOfConflict);
         check("an edit wins over a deletion", GitSyncTest::editWinsOverDeletion);
         check("integrate commits unsaved work first", GitSyncTest::integrateCommitsFirst);
+        check("recovers from a merge that was killed", GitSyncTest::recoversFromKilledMerge);
         check("separates a file from a folder", GitSyncTest::separatesFileFromFolder);
         check("needs an identity", GitSyncTest::needsIdentity);
         check("signs in over HTTP", GitSyncTest::signsIn);
@@ -236,6 +237,29 @@ public final class GitSyncTest {
         expect(tablet, "integrate");
         same("drawn during the fetch", read(tablet, "a.quill"));
         same("from desktop", read(tablet, "a (conflict " + DATE + ").quill"));
+    }
+
+    private static void recoversFromKilledMerge(Path root) throws Exception {
+        final Path tablet = connectedTablet(root);
+        final Path desktop = root.resolve("desktop");
+        write(desktop, "a.quill", "desktop a");
+        write(desktop, "b.quill", "desktop b");
+        desktopPushes(desktop, "c.quill", "desktop c");
+        write(tablet, "a.quill", "tablet a");
+        expect(tablet, "add", "-A");
+        expect(tablet, "commit", "-m", "tablet");
+        expect(tablet, "fetch");
+        write(tablet, "b.quill", "desktop b");
+        write(tablet, "a (conflict " + DATE + ").quill", "desktop a");
+        write(tablet, "._c.quill123.tmp", "half");
+        write(tablet, ".git/index.lock", "");
+        GitSync.repairAfterInterruption(tablet.toFile());
+        fullSync(tablet);
+        same("tablet a", read(tablet, "a.quill"));
+        same("desktop a", read(tablet, "a (conflict " + DATE + ").quill"));
+        same("desktop b", read(tablet, "b.quill"));
+        same("desktop c", read(tablet, "c.quill"));
+        same("4", String.valueOf(git(tablet, "ls-files").lines().count()));
     }
 
     private static void separatesFileFromFolder(Path root) throws Exception {

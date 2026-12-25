@@ -11,6 +11,12 @@
 #include <QSet>
 #include <algorithm>
 
+namespace {
+
+constexpr int settle_retry_ms = 100;
+
+}
+
 QByteArray serialize_session(const Session& session)
 {
     const QJsonObject root { { "version", 1 }, { "tabs", QJsonArray::fromStringList(session.paths) },
@@ -85,7 +91,11 @@ TabsModel::TabsModel(FilePicker* picker, BackendPaths paths, QString session_pat
     , m_picker(picker)
     , m_paths(std::move(paths))
     , m_session_path(std::move(session_path))
+    , m_held_saves(QFileInfo(m_paths.recent_file).absolutePath() + "/held-saves")
 {
+    m_settle_timer.setSingleShot(true);
+    m_settle_timer.setInterval(settle_retry_ms);
+    connect(&m_settle_timer, &QTimer::timeout, this, &TabsModel::settle_saves_inplace);
     m_save_timer.setSingleShot(true);
     m_save_timer.setInterval(400);
     connect(&m_save_timer, &QTimer::timeout, this, &TabsModel::saveSession);
@@ -195,6 +205,9 @@ void TabsModel::restore_inplace()
 {
     const Session saved = load_session(m_session_path);
     m_session_held = false;
+    const SettledSaves recovered = m_held_saves.recover_inplace();
+    if (!recovered.conflict_copies.isEmpty())
+        current()->report(kept_versions_message(recovered.conflict_copies));
     m_restoring = true;
     for (const QString& path : saved.paths)
         if (QFileInfo::exists(path))
@@ -216,8 +229,48 @@ void TabsModel::set_sync_folder_inplace(SyncFolder* sync_folder)
     const auto report = [this](const QString& message) { current()->report(message); };
     connect(m_sync, &SyncFolder::failed, this, report);
     connect(m_sync, &SyncFolder::conflictsKept, this, report);
-    connect(m_sync, &SyncFolder::aboutToIntegrate, this, &TabsModel::flushAll);
-    connect(m_sync, &SyncFolder::filesChanged, this, &TabsModel::reload_inplace);
+    connect(m_sync, &SyncFolder::aboutToIntegrate, this, &TabsModel::hold_saves_inplace);
+    connect(m_sync, &SyncFolder::integrationFinished, this, &TabsModel::integration_finished_inplace);
+}
+
+void TabsModel::hold_saves_inplace()
+{
+    m_integrating = true;
+    m_settle_timer.stop();
+    flushAll();
+    m_held_saves.begin_inplace(m_sync->folder());
+    for (const Tab& tab : m_tabs) {
+        const Document& document = tab.backend->store()->document();
+        m_held_saves.watch_inplace(document.sidecar_path);
+        m_held_saves.watch_inplace(document.pdf_path);
+    }
+}
+
+void TabsModel::integration_finished_inplace()
+{
+    m_integrating = false;
+    settle_saves_inplace();
+}
+
+void TabsModel::settle_saves_inplace()
+{
+    if (m_integrating || !m_held_saves.holding())
+        return;
+    const bool editing = std::any_of(m_tabs.begin(), m_tabs.end(),
+        [](const Tab& tab) { return tab.backend->store()->being_edited(); });
+    if (editing) {
+        m_settle_timer.start();
+        return;
+    }
+    flushAll();
+    const SettledSaves settled = m_held_saves.finish_inplace();
+    reload_inplace(settled.changed);
+    if (!settled.conflict_copies.isEmpty())
+        current()->report(kept_versions_message(settled.conflict_copies));
+    if (!settled.errors.isEmpty())
+        current()->report(settled.errors.first());
+    if (m_sync && !settled.written.isEmpty())
+        m_sync->noteSaved();
 }
 
 void TabsModel::reload_inplace(const QStringList& paths)
@@ -282,6 +335,7 @@ void TabsModel::append_tab_inplace()
     Backend* backend = tab.backend.get();
     QQmlEngine::setObjectOwnership(backend, QQmlEngine::CppOwnership);
     connect(backend, &Backend::documentChanged, this, [this, backend] { document_changed_inplace(backend); });
+    backend->set_held_saves_inplace(&m_held_saves);
     attach_sync_inplace(backend);
     m_tabs.push_back(std::move(tab));
     endInsertRows();
