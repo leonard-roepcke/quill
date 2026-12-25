@@ -47,10 +47,15 @@ public final class IncomingDocuments {
     private static Uri addressIn(Intent intent) {
         if (intent == null || (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0)
             return null;
-        final Uri address = Intent.ACTION_SEND.equals(intent.getAction())
-                ? intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class)
+        final Uri address = Intent.ACTION_SEND.equals(intent.getAction()) ? sharedAddress(intent)
                 : Intent.ACTION_VIEW.equals(intent.getAction()) ? intent.getData() : null;
         return address != null && isSupported(address) ? address : null;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static Uri sharedAddress(Intent intent) {
+        final Object shared = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+        return shared instanceof Uri ? (Uri) shared : null;
     }
 
     private static boolean isSupported(Uri address) {
