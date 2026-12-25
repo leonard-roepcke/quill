@@ -1,5 +1,6 @@
 #include "tabs_tests.h"
 
+#include "coveredregion.h"
 #include "gpuwindow.h"
 #include "strokegeometry.h"
 #include "inkcanvas.h"
@@ -490,6 +491,30 @@ void TabsTests::scrolled_page_never_covers_tab_strip()
     QCOMPARE(after.pixel(strip_point), strip_color);
     QCOMPARE(after.pixel(QPoint(after.width() / 3, 34)), before.pixel(QPoint(before.width() / 3, 34)));
     QVERIFY(no_warnings(*app));
+}
+
+void TabsTests::pen_region_leaves_toolbar_and_popups_free()
+{
+    QTemporaryDir dir;
+    TabsModel tabs(nullptr, test_paths(dir), {});
+    QVERIFY(tabs.open(write_notebook(dir, "a.quill")));
+    QVERIFY(tabs.open(write_notebook(dir, "b.quill")));
+    auto app = hosted_app(tabs, dir);
+    QVERIFY2(app->gpu, qPrintable(app->error));
+    QQuickItem* root = app->gpu->window.contentItem();
+    const InkCanvas* canvas = canvas_for(canvases_below(root), tabs.current()->store());
+    QVERIFY(canvas);
+    const OverlayRegion region = canvas_region(root, canvas, 1.0);
+    QVERIFY(region_is_open(region));
+    QCOMPARE(region.active.top(), qRound(canvas->mapToScene(QPointF()).y()));
+    QCOMPARE(region.excluded.size(), 1u);
+    QVERIFY(region_contains(region, QRectF(region.active).center()));
+    QObject* menu = color_menu(root);
+    QVERIFY(menu);
+    QVERIFY(QMetaObject::invokeMethod(menu, "open"));
+    QVERIFY(!region_is_open(canvas_region(root, canvas, 1.0)));
+    QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+    QTRY_VERIFY(region_is_open(canvas_region(root, canvas, 1.0)));
 }
 
 void TabsTests::editor_shows_shape_selection_image_and_color_menu()

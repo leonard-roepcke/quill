@@ -7,12 +7,15 @@
 #include <QStyleHints>
 #include <QSurfaceFormat>
 #include <QUrl>
+#include <memory>
 
 #include "appfonts.h"
 #include "backend.h"
 #include "cli.h"
 #include "colormemory.h"
+#include "einkrender.h"
 #include "inkcanvas.h"
+#include "penoverlay.h"
 #include "portalfilepicker.h"
 #include "syncfolder.h"
 #include "tabsmodel.h"
@@ -26,7 +29,7 @@ void configure_rendering()
         qputenv("QSG_RENDER_LOOP", "threaded");
     QSurfaceFormat format = QSurfaceFormat::defaultFormat();
     format.setSwapInterval(1);
-    format.setSamples(4);
+    format.setSamples(surface_samples(is_pen_overlay_device()));
     QSurfaceFormat::setDefaultFormat(format);
 }
 
@@ -87,6 +90,8 @@ int run_gui(int argc, char* argv[], const QString& file)
     if (!file.isEmpty())
         tabs.open(file);
 
+    const std::unique_ptr<PenOverlay> pen_overlay = make_pen_overlay();
+    InkCanvas::set_shared_pen_overlay(pen_overlay.get());
     qmlRegisterType<InkCanvas>("Quill", 1, 0, "InkCanvas");
     qmlRegisterUncreatableType<DocumentStore>("Quill", 1, 0, "DocumentStore", "Owned by the backend");
 

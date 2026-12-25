@@ -3,6 +3,8 @@
 #include "documentstore.h"
 #include "laser.h"
 #include "model.h"
+#include "overlaystate.h"
+#include "penoverlay.h"
 #include "strokegeometry.h"
 #include "touchgestures.h"
 #include <QColor>
@@ -12,6 +14,7 @@
 #include <QQuickItem>
 #include <QTimer>
 #include <QTransform>
+#include <atomic>
 #include <map>
 #include <memory>
 #include <optional>
@@ -92,12 +95,28 @@ struct TouchGesture {
     double start_distance = 0;
     double start_zoom = 1;
     std::vector<std::pair<qint64, QPointF>> samples;
+    QPointF held_center;
+    double held_distance = 0;
+    qint64 applied_ms = 0;
 };
 
 struct PageRaster {
     float shown_ppp = 0;
     float requested_ppp = 0;
     QImage pending;
+    float pending_ppp = 0;
+};
+
+struct OverlayLink {
+    QPointer<PenOverlay> overlay;
+    OverlayState state;
+    OverlayRegion region;
+    bool drawing = false;
+    bool swallowing = false;
+    bool heard_since_press = false;
+    int misses = 0;
+    std::uint64_t synced_frames = 0;
+    std::atomic<std::uint64_t> awaited_frame = 0;
 };
 
 struct LatencyStamp {
@@ -130,6 +149,7 @@ class InkCanvas : public QQuickItem {
     Q_PROPERTY(QRectF selectionRect READ selection_rect NOTIFY selectionRectChanged)
     Q_PROPERTY(int lassoMode READ lasso_mode WRITE set_lasso_mode NOTIFY lassoModeChanged)
     Q_PROPERTY(QColor accentColor READ accent_color WRITE set_accent_color NOTIFY accentColorChanged)
+    Q_PROPERTY(bool eink READ eink WRITE set_eink NOTIFY einkChanged)
 public:
     explicit InkCanvas(QQuickItem* parent = nullptr);
     ~InkCanvas() override;
@@ -156,6 +176,10 @@ public:
     void set_lasso_mode(int mode);
     QColor accent_color() const;
     void set_accent_color(const QColor& color);
+    bool eink() const;
+    void set_eink(bool eink);
+    static void set_shared_pen_overlay(PenOverlay* overlay);
+    OverlayPhase overlay_phase() const;
     const PageLayout& page_layout() const;
     QPointF item_to_page(int page, QPointF item_point) const;
 
@@ -183,6 +207,7 @@ signals:
     void selectionRectChanged();
     void lassoModeChanged();
     void accentColorChanged();
+    void einkChanged();
     void gestureUndo();
     void gestureRedo();
 
@@ -248,7 +273,9 @@ private:
     void refresh_selection_rect_inplace();
 
     void touch_update_inplace(const QList<QEventPoint>& points);
+    void touch_apply_inplace(QPointF center, double spread);
     void touch_end_inplace();
+    void touch_drop_inplace();
     void tap_track_inplace(const QTouchEvent& event);
     void apply_tap_inplace(TapAction action);
     void laser_press_inplace(QPointF item_point);
@@ -257,6 +284,27 @@ private:
     void flick_step_inplace();
     void scroll_by_inplace(QPointF delta);
     void set_view_inplace(double zoom, QPointF content_origin);
+
+    void overlay_attach_inplace();
+    void overlay_event_inplace(OverlayEvent event);
+    void overlay_apply_inplace(const OverlayActions& actions);
+    void overlay_schedule_inplace();
+    void overlay_refresh_inplace();
+    void overlay_region_changed_inplace();
+    void overlay_samples_inplace(const std::vector<PenSample>& samples);
+    void overlay_sample_inplace(const PenSample& sample);
+    void overlay_begin_inplace(const PenSample& sample, QPointF item_point);
+    void overlay_finish_inplace();
+    bool overlay_swallows_inplace(const QTabletEvent& event);
+    void overlay_frame_swapped_inplace();
+    bool overlay_wanted() const;
+    bool overlay_owned() const;
+    OverlayStyle overlay_style() const;
+    QColor ink_color() const;
+    double pixel_ratio() const;
+    void gesture_start_inplace();
+    void gesture_end_inplace();
+    void repaint_inplace();
 
     void document_reset_inplace();
     void pages_changed_inplace();
@@ -267,6 +315,7 @@ private:
     void raster_ready_inplace(const QString& path, int page, float pixels_per_point, const QImage& image);
     std::vector<QSizeF> page_sizes() const;
     std::pair<int, int> visible_pages() const;
+    float raster_target(int page) const;
     int page_for_point(QPointF item_point) const;
     std::vector<std::uint64_t> hidden_ids(int page) const;
 
@@ -319,6 +368,11 @@ private:
     QTimer m_flick_timer;
     QTimer m_settle_timer;
     QTimer m_idle_timer;
+    QTimer m_repaint_timer;
+    qint64 m_last_repaint_ms = -100000;
+    bool m_eink = false;
+    OverlayLink m_overlay;
+    QTimer m_overlay_timer;
     qint64 m_last_input_ms = 0;
 
     std::set<int> m_dirty_pages;
