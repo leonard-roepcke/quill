@@ -33,6 +33,10 @@ private slots:
     void overlay_losing_availability_commits_stroke();
     void overlay_hover_blocks_palm();
     void overlay_that_never_reports_falls_back_to_tablet();
+    void missed_stroke_is_recovered_from_tablet_events();
+    void missed_stroke_survives_tool_change_and_new_ink();
+    void late_sdk_stroke_is_not_doubled();
+    void delivered_stroke_is_not_doubled_by_recovery();
     void overlay_follows_visible_canvas();
     void eink_touch_scrolls_in_steps_and_lands_at_finger();
     void eink_flick_jumps_once();

@@ -112,6 +112,13 @@ std::vector<PenSample> without_end(std::vector<PenSample> samples)
     return samples;
 }
 
+std::vector<PenSample> shifted(std::vector<PenSample> samples, qint64 delay_ms)
+{
+    for (PenSample& sample : samples)
+        sample.time_ms += delay_ms;
+    return samples;
+}
+
 std::vector<QPointF> wave(QPointF start)
 {
     std::vector<QPointF> path;
@@ -131,11 +138,12 @@ std::vector<QPointF> rectangle_path(const QRectF& rect)
     return path;
 }
 
-void send_tablet(QWindow* window, QEvent::Type type, QPointF position, double pressure)
+void send_tablet(QWindow* window, QEvent::Type type, QPointF position, double pressure, qint64 time_ms = 0)
 {
     const Qt::MouseButtons buttons = type == QEvent::TabletRelease ? Qt::NoButton : Qt::LeftButton;
     QTabletEvent event(type, &stylus(), position, window->mapToGlobal(position), pressure, 0, 0, 0, 0, 0, Qt::NoModifier,
         Qt::LeftButton, buttons);
+    event.setTimestamp(static_cast<quint64>(time_ms));
     QCoreApplication::sendEvent(window, &event);
 }
 
@@ -145,7 +153,7 @@ void send_as_tablet(QWindow* window, const std::vector<PenSample>& samples)
         const QEvent::Type type = sample.phase == SamplePhase::Begin ? QEvent::TabletPress
             : sample.phase == SamplePhase::Move                      ? QEvent::TabletMove
                                                                      : QEvent::TabletRelease;
-        send_tablet(window, type, sample.position_px, sample.pressure);
+        send_tablet(window, type, sample.position_px, sample.pressure, sample.time_ms);
     }
 }
 
@@ -634,11 +642,73 @@ void OverlayTests::overlay_that_never_reports_falls_back_to_tablet()
     QVERIFY(fixture);
     const std::vector<PenSample> samples = pen_samples(wave(QPointF(120, 300)));
     for (int i = 0; i < 3; ++i)
-        send_as_tablet(&fixture->gpu->window, samples);
+        send_as_tablet(&fixture->gpu->window, shifted(samples, i * 1000));
+    QTRY_COMPARE(strokes_of(*fixture).size(), 3u);
     QCOMPARE(fixture->overlay.mode, OverlayMode::Closed);
-    QCOMPARE(strokes_of(*fixture).size(), 0u);
+    send_as_tablet(&fixture->gpu->window, shifted(samples, 5000));
+    QCOMPARE(strokes_of(*fixture).size(), 4u);
+}
+
+void OverlayTests::missed_stroke_is_recovered_from_tablet_events()
+{
+    const std::vector<PenSample> samples = pen_samples(wave(QPointF(120.25, 300.5)));
+    auto plain = make_fixture(1, false);
+    auto fixture = make_fixture(1);
+    QVERIFY(plain && fixture);
+    send_as_tablet(&plain->gpu->window, samples);
     send_as_tablet(&fixture->gpu->window, samples);
+    QCOMPARE(strokes_of(*fixture).size(), 0u);
+    QTRY_COMPARE(strokes_of(*fixture).size(), 1u);
+    QVERIFY(same_points(strokes_of(*fixture)[0].points, strokes_of(*plain)[0].points));
+    QCOMPARE(fixture->overlay.mode, OverlayMode::Listening);
+    QVERIFY(arm_inplace(*fixture));
+    emit fixture->overlay.sampled(shifted(samples, 5000));
+    QCOMPARE(strokes_of(*fixture).size(), 2u);
+}
+
+void OverlayTests::missed_stroke_survives_tool_change_and_new_ink()
+{
+    auto fixture = make_fixture(1);
+    QVERIFY(fixture);
+    const std::vector<PenSample> samples = pen_samples(wave(QPointF(120, 300)));
+    send_as_tablet(&fixture->gpu->window, samples);
+    const std::vector<PenSample> next = shifted(samples, 1000);
+    emit fixture->overlay.sampled(without_end(next));
+    QTest::qWait(250);
+    QCOMPARE(strokes_of(*fixture).size(), 0u);
+    emit fixture->overlay.sampled({next.back()});
+    QTRY_COMPARE(strokes_of(*fixture).size(), 2u);
+    send_as_tablet(&fixture->gpu->window, shifted(samples, 2000));
+    fixture->canvas->set_tool(static_cast<int>(Tool::Highlighter));
+    QCOMPARE(strokes_of(*fixture).size(), 3u);
+    QCOMPARE(strokes_of(*fixture)[2].kind, StrokeKind::Pen);
+}
+
+void OverlayTests::late_sdk_stroke_is_not_doubled()
+{
+    auto fixture = make_fixture(1);
+    QVERIFY(fixture);
+    const std::vector<PenSample> samples = pen_samples(wave(QPointF(120, 300)));
+    send_as_tablet(&fixture->gpu->window, samples);
+    QTRY_COMPARE(strokes_of(*fixture).size(), 1u);
+    emit fixture->overlay.sampled(samples);
+    QTest::qWait(250);
     QCOMPARE(strokes_of(*fixture).size(), 1u);
+    emit fixture->overlay.sampled(shifted(samples, 1000));
+    QCOMPARE(strokes_of(*fixture).size(), 2u);
+}
+
+void OverlayTests::delivered_stroke_is_not_doubled_by_recovery()
+{
+    auto fixture = make_fixture(1);
+    QVERIFY(fixture);
+    const std::vector<PenSample> samples = pen_samples(wave(QPointF(120, 300)));
+    emit fixture->overlay.sampled(samples);
+    send_as_tablet(&fixture->gpu->window, samples);
+    send_as_tablet(&fixture->gpu->window, shifted(samples, 1000));
+    emit fixture->overlay.sampled(shifted(samples, 1000));
+    QTest::qWait(300);
+    QCOMPARE(strokes_of(*fixture).size(), 2u);
 }
 
 void OverlayTests::overlay_follows_visible_canvas()

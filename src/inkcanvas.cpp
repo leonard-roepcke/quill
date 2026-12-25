@@ -788,6 +788,8 @@ void InkCanvas::set_store(DocumentStore* store)
 {
     if (m_store == store)
         return;
+    overlay_recover_inplace();
+    m_overlay.unconfirmed.clear();
     if (m_store)
         disconnect(m_store, nullptr, this, nullptr);
     m_store = store;
@@ -810,6 +812,7 @@ void InkCanvas::set_tool(int tool)
     const auto next = static_cast<Tool>(std::clamp(tool, 0, static_cast<int>(Tool::Laser)));
     if (next == m_tool)
         return;
+    overlay_recover_inplace();
     m_tool = next;
     if (m_tool != Tool::Lasso)
         clearSelection();
@@ -827,6 +830,7 @@ void InkCanvas::set_color(const QColor& color)
 {
     if (color == m_color)
         return;
+    overlay_recover_inplace();
     m_color = color;
     overlay_event_inplace(OverlayEvent::ContentChanged);
     emit colorChanged();
@@ -841,6 +845,7 @@ void InkCanvas::set_pen_width(qreal width)
 {
     if (qFuzzyCompare(width, m_pen_width) || width <= 0)
         return;
+    overlay_recover_inplace();
     m_pen_width = width;
     overlay_event_inplace(OverlayEvent::ContentChanged);
     emit penWidthChanged();
@@ -1039,6 +1044,7 @@ void InkCanvas::itemChange(ItemChange change, const ItemChangeData& value)
 
 void InkCanvas::visibility_changed_inplace(bool visible)
 {
+    overlay_recover_inplace();
     if (m_window && visible)
         m_window->installEventFilter(this);
     if (m_window && !visible)
@@ -1813,6 +1819,7 @@ void InkCanvas::scroll_by_inplace(QPointF delta)
 
 void InkCanvas::set_view_inplace(double zoom, QPointF content_origin)
 {
+    overlay_recover_inplace();
     const double next_zoom = std::clamp(zoom, min_zoom, max_zoom);
     const bool zoom_changed = !qFuzzyCompare(next_zoom, m_zoom);
     m_zoom = next_zoom;
@@ -1843,6 +1850,7 @@ void InkCanvas::set_view_inplace(double zoom, QPointF content_origin)
 
 void InkCanvas::document_reset_inplace()
 {
+    m_overlay.unconfirmed.clear();
     m_renderer->cancel_all();
     m_rasters.clear();
     m_render_reset = true;
