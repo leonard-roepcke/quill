@@ -398,11 +398,9 @@ void TabsModel::document_changed_inplace(Backend* backend)
     const int duplicate = index_of_key(document_key(backend->document_path()), backend);
     if (duplicate < 0)
         return;
-    const bool was_current = index == m_current;
     backend->closeDocument();
     remove_tab_inplace(index);
-    if (was_current)
-        activate(duplicate > index ? duplicate - 1 : duplicate);
+    activate(duplicate > index ? duplicate - 1 : duplicate);
 }
 
 void TabsModel::picker_requested_inplace()

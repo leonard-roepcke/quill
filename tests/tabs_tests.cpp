@@ -326,6 +326,25 @@ void TabsTests::open_dedupes_to_existing_tab()
     QCOMPARE(tabs.indexOfPath(dir.filePath("missing.pdf")), -1);
 }
 
+void TabsTests::reopening_an_imported_pdf_switches_to_its_tab()
+{
+    QTemporaryDir dir;
+    const QString outside = write_pdf(dir, "paper.pdf");
+    const QString notebook = write_notebook(dir, "a.quill");
+    SyncFolder sync(dir.filePath("settings.json"));
+    sync.set_sync_on_exit_inplace(false);
+    sync.setFolder(dir.filePath("notes"));
+    TabsModel tabs(nullptr, test_paths(dir), {});
+    tabs.set_sync_folder_inplace(&sync);
+    QVERIFY(tabs.open(outside));
+    QCOMPARE(tabs.current()->document_path(), dir.filePath("notes/paper.pdf"));
+    QVERIFY(tabs.open(notebook));
+    QCOMPARE(tabs.current_index(), 1);
+    QVERIFY(tabs.open(outside));
+    QCOMPARE(tabs.count(), 2);
+    QCOMPARE(tabs.current_index(), 0);
+}
+
 void TabsTests::backend_open_of_open_file_switches_tab()
 {
     QTemporaryDir dir;
