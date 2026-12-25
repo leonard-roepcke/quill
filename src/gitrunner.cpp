@@ -39,11 +39,6 @@ bool GitRunner::uses_account() const
     return false;
 }
 
-GitOutcome GitRunner::run_now(const QString&, const QStringList&)
-{
-    return {};
-}
-
 void GitRunner::tidy(const QString&)
 {
 }

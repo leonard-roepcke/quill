@@ -14,7 +14,6 @@ public:
     void sync_detached(const QString& folder) override;
 
     bool uses_account() const override;
-    GitOutcome run_now(const QString& folder, const QStringList& arguments) override;
     void tidy(const QString& folder) override;
     void use_account(const SyncAccount& account) override;
     bool save_token(const SyncAccount& account, const QString& token) override;

@@ -6,7 +6,6 @@
 #include <QJniObject>
 
 Q_DECLARE_JNI_CLASS(GitBridge, "io/github/leonardroepcke/quill/GitBridge")
-Q_DECLARE_JNI_CLASS(GitResult, "io/github/leonardroepcke/quill/GitResult")
 
 namespace {
 
@@ -88,16 +87,6 @@ void AndroidGitRunner::sync_detached(const QString&)
 bool AndroidGitRunner::uses_account() const
 {
     return true;
-}
-
-GitOutcome AndroidGitRunner::run_now(const QString& folder, const QStringList& arguments)
-{
-    const QJniObject result = Bridge::callStaticMethod<QtJniTypes::GitResult>(
-        "runNow", context(), folder, QJniArray<jstring>(arguments));
-    if (!result.isValid())
-        return {};
-    return outcome_from(result.getField<jint>("exitCode"), result.getObjectField<jstring>("output").toString(),
-        result.getObjectField<jstring>("errors").toString());
 }
 
 void AndroidGitRunner::tidy(const QString& folder)

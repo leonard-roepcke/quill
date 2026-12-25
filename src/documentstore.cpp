@@ -217,6 +217,8 @@ Document revert_command(Document document, const Command& command)
 
 DocumentStore::DocumentStore(QObject* parent)
     : QObject(parent)
+    , m_save(save_document)
+    , m_edit_probe([] { return false; })
 {
     m_autosave.setSingleShot(true);
     m_autosave.setInterval(800);
@@ -265,6 +267,21 @@ bool DocumentStore::valid_page(int page) const
 void DocumentStore::set_autosave_delay_inplace(int milliseconds)
 {
     m_autosave.setInterval(milliseconds);
+}
+
+bool DocumentStore::being_edited() const
+{
+    return m_edit_probe();
+}
+
+void DocumentStore::set_save_function_inplace(SaveFunction save)
+{
+    m_save = std::move(save);
+}
+
+void DocumentStore::set_edit_probe_inplace(std::function<bool()> probe)
+{
+    m_edit_probe = std::move(probe);
 }
 
 void DocumentStore::reset_inplace(Document document)
@@ -503,7 +520,7 @@ bool DocumentStore::flush()
     m_autosave.stop();
     if (!m_dirty)
         return true;
-    const auto error = save_document(m_document);
+    const auto error = m_save(m_document);
     if (error) {
         emit saveFailed(*error);
         return false;

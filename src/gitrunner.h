@@ -24,7 +24,6 @@ public:
     virtual void sync_detached(const QString& folder) = 0;
 
     virtual bool uses_account() const;
-    virtual GitOutcome run_now(const QString& folder, const QStringList& arguments);
     virtual void tidy(const QString& folder);
     virtual void use_account(const SyncAccount& account);
     virtual bool save_token(const SyncAccount& account, const QString& token);
