@@ -8,6 +8,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QQmlEngine>
+#include <QSet>
 #include <algorithm>
 
 QByteArray serialize_session(const Session& session)
@@ -179,7 +180,7 @@ Session TabsModel::session() const
 
 bool TabsModel::saveSession() const
 {
-    if (m_session_path.isEmpty() || m_restoring)
+    if (m_session_path.isEmpty() || m_restoring || m_session_held)
         return true;
     return !write_file_atomically(m_session_path, serialize_session(session())).has_value();
 }
@@ -193,6 +194,7 @@ void TabsModel::schedule_save_inplace()
 void TabsModel::restore_inplace()
 {
     const Session saved = load_session(m_session_path);
+    m_session_held = false;
     m_restoring = true;
     for (const QString& path : saved.paths)
         if (QFileInfo::exists(path))
@@ -209,8 +211,28 @@ void TabsModel::set_sync_folder_inplace(SyncFolder* sync_folder)
     m_sync = sync_folder;
     for (const Tab& tab : m_tabs)
         attach_sync_inplace(tab.backend.get());
-    if (m_sync)
-        connect(m_sync, &SyncFolder::failed, this, [this](const QString& message) { current()->report(message); });
+    if (!m_sync)
+        return;
+    const auto report = [this](const QString& message) { current()->report(message); };
+    connect(m_sync, &SyncFolder::failed, this, report);
+    connect(m_sync, &SyncFolder::conflictsKept, this, report);
+    connect(m_sync, &SyncFolder::aboutToIntegrate, this, &TabsModel::flushAll);
+    connect(m_sync, &SyncFolder::filesChanged, this, &TabsModel::reload_inplace);
+}
+
+void TabsModel::reload_inplace(const QStringList& paths)
+{
+    QSet<QString> changed;
+    for (const QString& path : paths)
+        changed.insert(document_key(path));
+    for (const Tab& tab : m_tabs)
+        if (tab.backend->has_document() && changed.contains(document_key(tab.backend->document_path())))
+            tab.backend->reload_inplace();
+}
+
+void TabsModel::hold_session_inplace()
+{
+    m_session_held = true;
 }
 
 void TabsModel::attach_sync_inplace(Backend* backend)

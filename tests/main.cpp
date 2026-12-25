@@ -5,6 +5,7 @@
 #include "notes_tests.h"
 #include "overlay_tests.h"
 #include "pdf_tests.h"
+#include "platform_tests.h"
 #include "tabs_tests.h"
 #include "theme_tests.h"
 #include "touch_tests.h"
@@ -79,6 +80,6 @@ int main(int argc, char* argv[])
     const int failures = run_suite<CoreTests>(argv[0]) + run_suite<PdfTests>(argv[0]) + run_suite<CanvasTests>(argv[0])
         + run_suite<ThemeTests>(argv[0]) + run_suite<TabsTests>(argv[0]) + run_suite<GestureTests>(argv[0])
         + run_suite<ImageTests>(argv[0]) + run_suite<NotesTests>(argv[0]) + run_suite<OverlayTests>(argv[0])
-        + run_suite<TouchTests>(argv[0]);
+        + run_suite<TouchTests>(argv[0]) + run_suite<PlatformTests>(argv[0]);
     return std::min(failures, 255);
 }

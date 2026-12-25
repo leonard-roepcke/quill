@@ -1,19 +1,20 @@
 #include "syncfolder.h"
 
 #include "storage.h"
+#include "systemfiles.h"
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QProcessEnvironment>
 #include <QSet>
 
 namespace {
 
 constexpr int default_debounce_ms = 30000;
 constexpr int step_timeout_ms = 90000;
+constexpr int connect_timeout_ms = 30 * 60000;
 constexpr int listed_files = 3;
 
 QString expanded_folder(const QString& folder)
@@ -42,40 +43,17 @@ bool same_file_content(const QString& first, const QString& second)
     return file_digest(first) == file_digest(second);
 }
 
-QProcessEnvironment git_environment()
-{
-    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
-    environment.insert("GIT_TERMINAL_PROMPT", "0");
-    environment.insert("GCM_INTERACTIVE", "never");
-    environment.insert("GIT_ASKPASS", "true");
-    environment.insert("SSH_ASKPASS", "true");
-    if (!environment.contains("GIT_SSH_COMMAND"))
-        environment.insert("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
-    return environment;
-}
-
-ProcessPtr git_process(const QString& folder, const QString& program, const QStringList& arguments)
-{
-    ProcessPtr process(new QProcess);
-    process->setProgram(program);
-    process->setArguments(arguments);
-    process->setWorkingDirectory(folder);
-    process->setProcessEnvironment(git_environment());
-    process->setStandardInputFile(QProcess::nullDevice());
-    return process;
-}
-
 QString step_name(int step)
 {
-    static const QStringList names { "add", "diff", "commit", "push" };
+    static const QStringList names { "add", "diff", "commit", "push", "connect", "fetch", "merge" };
     return names.value(step, "git");
 }
 
+QString account_path_beside(const QString& settings_path)
+{
+    return QFileInfo(settings_path).dir().filePath("sync_account.json");
 }
 
-void DeleteLater::operator()(QObject* object) const
-{
-    object->deleteLater();
 }
 
 QString default_settings_path()
@@ -161,54 +139,63 @@ QString last_line(const QByteArray& output)
     return lines.isEmpty() ? QString() : lines.last().trimmed();
 }
 
+RemoteChanges parse_remote_changes(const QByteArray& output, const QString& folder)
+{
+    RemoteChanges changes;
+    for (const QString& entry : split_nul_list(output)) {
+        if (entry.startsWith('M'))
+            changes.files.append(QDir(folder).filePath(entry.mid(1)));
+        if (entry.startsWith('C'))
+            changes.conflict_copies.append(QFileInfo(entry.mid(1)).fileName());
+    }
+    return changes;
+}
+
 ImportResult import_pdf_into(const QString& pdf_path, const QString& folder)
+{
+    return import_file_as(pdf_path, QFileInfo(pdf_path).fileName(), folder);
+}
+
+ImportResult import_file_as(const QString& path, const QString& file_name, const QString& folder)
 {
     if (!QDir().mkpath(folder))
         return { {}, QObject::tr("Cannot create %1").arg(folder) };
-    const QString file_name = QFileInfo(pdf_path).fileName();
     const QString same_name = QDir(folder).filePath(file_name);
-    if (QFileInfo::exists(same_name) && same_file_content(pdf_path, same_name))
+    if (QFileInfo::exists(same_name) && same_file_content(path, same_name))
         return { same_name, {} };
     const QString target = unique_import_path(folder, file_name);
-    if (!QFile::copy(pdf_path, target))
+    if (!QFile::copy(path, target))
         return { {}, QObject::tr("Cannot copy %1 into %2").arg(file_name, folder) };
     QFile::setPermissions(target, QFile::permissions(target) | QFileDevice::WriteOwner);
+    announce_written_file(target);
     return { target, {} };
 }
 
-SyncFolder::SyncFolder(QString settings_path, QObject* parent)
+SyncFolder::SyncFolder(QString settings_path, QObject* parent, std::unique_ptr<GitRunner> runner)
     : QObject(parent)
     , m_settings_path(std::move(settings_path))
     , m_folder(load_sync_folder(m_settings_path))
+    , m_runner(std::move(runner))
+    , m_account_path(account_path_beside(m_settings_path))
 {
+    if (m_runner->uses_account())
+        m_account = load_account(m_account_path);
+    m_runner->use_account(m_account);
     m_debounce.setSingleShot(true);
     m_debounce.setInterval(default_debounce_ms);
     m_timeout.setSingleShot(true);
     m_timeout.setInterval(step_timeout_ms);
     connect(&m_debounce, &QTimer::timeout, this, &SyncFolder::syncNow);
-    connect(&m_timeout, &QTimer::timeout, this, [this] {
-        if (m_process)
-            m_process->kill();
-    });
+    connect(&m_timeout, &QTimer::timeout, m_runner.get(), &GitRunner::cancel);
+    connect(m_runner.get(), &GitRunner::finished, this, &SyncFolder::step_finished_inplace);
 }
 
 SyncFolder::~SyncFolder()
 {
-    if (m_process) {
-        m_process->disconnect(this);
-        if (!m_process->waitForFinished(3000))
-            m_process->kill();
-        m_process->waitForFinished(1000);
-    }
+    m_runner->disconnect(this);
+    m_runner->stop_before_exit();
     if (m_sync_on_exit && (m_state == Pending || m_again))
-        sync_detached();
-}
-
-void SyncFolder::sync_detached() const
-{
-    const QString script = "git add -A && { git diff --cached --quiet || git commit -q -m \"$1\"; } && git push -q";
-    const ProcessPtr process = git_process(m_folder, "sh", { "-c", script, "sh", "notes: update" });
-    process->startDetached();
+        m_runner->sync_detached(m_folder);
 }
 
 QString SyncFolder::folder() const
@@ -234,6 +221,41 @@ int SyncFolder::state() const
 QString SyncFolder::last_error() const
 {
     return m_error;
+}
+
+bool SyncFolder::account_supported() const
+{
+    return m_runner->uses_account();
+}
+
+QString SyncFolder::remote_url() const
+{
+    return m_account.remote_url;
+}
+
+QString SyncFolder::user_name() const
+{
+    return m_account.user_name;
+}
+
+QString SyncFolder::author_name() const
+{
+    return m_account.author_name;
+}
+
+QString SyncFolder::author_email() const
+{
+    return m_account.author_email;
+}
+
+bool SyncFolder::has_token() const
+{
+    return m_runner->has_token(m_account);
+}
+
+bool SyncFolder::connecting() const
+{
+    return m_connecting;
 }
 
 void SyncFolder::set_debounce_inplace(int milliseconds)
@@ -281,41 +303,77 @@ void SyncFolder::syncNow()
     m_debounce.stop();
     if (!is_git())
         return;
-    if (m_process) {
+    if (m_running) {
         m_again = true;
         return;
     }
+    m_quiet = false;
     set_state_inplace(Syncing, {});
     run_inplace(Step::Add, { "add", "-A" });
+}
+
+void SyncFolder::syncQuietly()
+{
+    if (m_running)
+        return;
+    syncNow();
+    m_quiet = m_running;
+}
+
+QString SyncFolder::saveAccount(const QString& remote_url, const QString& user_name, const QString& token,
+    const QString& author_name, const QString& author_email)
+{
+    const SyncAccount account = trimmed_account({ remote_url, user_name, author_name, author_email });
+    if (const auto problem = account_problem(account))
+        return *problem;
+    if (const auto error = save_account(m_account_path, account))
+        return *error;
+    m_account = account;
+    m_runner->use_account(m_account);
+    const QString secret = token.trimmed();
+    const bool stored = secret.isEmpty() || m_runner->save_token(m_account, secret);
+    emit accountChanged();
+    return stored ? QString() : tr("The token could not be stored safely");
+}
+
+void SyncFolder::connectRemote()
+{
+    if (m_running || !account_supported() || account_problem(m_account))
+        return;
+    m_debounce.stop();
+    m_quiet = false;
+    m_connecting = true;
+    m_first_integration = !is_git();
+    QDir().mkpath(m_folder);
+    set_state_inplace(Syncing, {});
+    run_inplace(Step::Connect, { "connect", m_account.remote_url });
+}
+
+void SyncFolder::forgetToken()
+{
+    m_runner->clear_token();
+    emit accountChanged();
 }
 
 void SyncFolder::run_inplace(Step step, const QStringList& arguments)
 {
     m_step = step;
-    m_process = git_process(m_folder, "git", arguments);
-    connect(m_process.get(), &QProcess::finished, this, &SyncFolder::step_finished_inplace);
-    connect(m_process.get(), &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
-        if (error == QProcess::FailedToStart)
-            step_finished_inplace(-1, QProcess::CrashExit);
-    });
-    m_timeout.start();
-    m_process->start();
+    m_running = true;
+    m_timeout.start(m_connecting ? connect_timeout_ms : step_timeout_ms);
+    m_runner->start(m_folder, arguments);
 }
 
-void SyncFolder::step_finished_inplace(int exit_code, QProcess::ExitStatus status)
+void SyncFolder::step_finished_inplace(const GitOutcome& outcome)
 {
     m_timeout.stop();
-    if (!m_process)
+    if (!m_running)
         return;
-    const ProcessPtr process = std::move(m_process);
-    process->disconnect(this);
-    const QByteArray output = process->readAllStandardOutput();
-    const QByteArray errors = process->readAllStandardError();
-    if (status == QProcess::NormalExit && exit_code == 0) {
-        advance_inplace(m_step, output);
+    m_running = false;
+    if (outcome.success) {
+        advance_inplace(m_step, outcome.output);
         return;
     }
-    const QString detail = last_line(errors.isEmpty() ? output : errors);
+    const QString detail = last_line(outcome.errors.isEmpty() ? outcome.output : outcome.errors);
     const QString reason = detail.isEmpty() ? tr("git %1 failed").arg(step_name(static_cast<int>(m_step))) : detail;
     finish_inplace(Failed, tr("Sync failed: %1").arg(reason));
 }
@@ -323,37 +381,85 @@ void SyncFolder::step_finished_inplace(int exit_code, QProcess::ExitStatus statu
 void SyncFolder::advance_inplace(Step step, const QByteArray& output)
 {
     switch (step) {
+    case Step::Connect:
+        emit folderChanged();
+        run_inplace(Step::Add, { "add", "-A" });
+        return;
     case Step::Add:
         run_inplace(Step::Staged, { "diff", "--cached", "--name-only", "-z" });
         return;
     case Step::Staged: {
         const QStringList files = split_nul_list(output);
-        if (!files.isEmpty()) {
+        if (files.isEmpty())
+            publish_inplace();
+        else
             run_inplace(Step::Commit, { "commit", "-q", "-m", commit_message_for(files) });
-            return;
-        }
-        if (m_push_owed) {
-            run_inplace(Step::Push, { "push", "-q" });
-            return;
-        }
-        finish_inplace(Synced, {});
         return;
     }
     case Step::Commit:
         m_push_owed = true;
+        publish_inplace();
+        return;
+    case Step::Fetch:
+        if (output.isEmpty())
+            run_inplace(Step::Push, { "push", "-q" });
+        else
+            integrate_inplace();
+        return;
+    case Step::Integrate:
+        announce_remote_changes_inplace(output);
         run_inplace(Step::Push, { "push", "-q" });
         return;
     case Step::Push:
-        m_push_owed = false;
-        finish_inplace(Synced, {});
+        push_finished_inplace();
         return;
     }
 }
 
+void SyncFolder::publish_inplace()
+{
+    if (m_runner->uses_account())
+        run_inplace(Step::Fetch, { "fetch" });
+    else if (m_push_owed)
+        run_inplace(Step::Push, { "push", "-q" });
+    else
+        finish_inplace(Synced, {});
+}
+
+void SyncFolder::integrate_inplace()
+{
+    emit aboutToIntegrate();
+    if (m_first_integration) {
+        run_inplace(Step::Integrate, { "integrate" });
+        return;
+    }
+    m_step = Step::Integrate;
+    m_running = true;
+    step_finished_inplace(m_runner->run_now(m_folder, { "integrate" }));
+}
+
+void SyncFolder::announce_remote_changes_inplace(const QByteArray& output)
+{
+    const RemoteChanges changes = parse_remote_changes(output, m_folder);
+    if (!changes.files.isEmpty())
+        emit filesChanged(changes.files);
+    if (!changes.conflict_copies.isEmpty())
+        emit conflictsKept(tr("Changed on two devices, both versions kept: %1").arg(changes.conflict_copies.join(", ")));
+}
+
+void SyncFolder::push_finished_inplace()
+{
+    m_push_owed = false;
+    m_runner->tidy(m_folder);
+    finish_inplace(Synced, {});
+}
+
 void SyncFolder::finish_inplace(State state, const QString& error)
 {
+    m_connecting = false;
+    m_first_integration = false;
     set_state_inplace(state, error);
-    if (state == Failed)
+    if (state == Failed && !m_quiet)
         emit failed(error);
     if (state == Synced)
         emit synced();

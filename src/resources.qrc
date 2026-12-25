@@ -40,6 +40,10 @@
         <file alias="ColorGrid.qml">ColorGrid.qml</file>
         <file alias="ColorNames.qml">ColorNames.qml</file>
         <file alias="Icons.qml">Icons.qml</file>
+        <file alias="FileBrowser.qml">FileBrowser.qml</file>
+        <file alias="MnField.qml">MnField.qml</file>
+        <file alias="StorageAccessNotice.qml">StorageAccessNotice.qml</file>
+        <file alias="SyncAccount.qml">SyncAccount.qml</file>
         <file alias="fonts/Outfit-Regular.ttf">fonts/Outfit-Regular.ttf</file>
         <file alias="fonts/Outfit-Medium.ttf">fonts/Outfit-Medium.ttf</file>
         <file alias="fonts/Outfit-SemiBold.ttf">fonts/Outfit-SemiBold.ttf</file>

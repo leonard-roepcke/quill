@@ -50,6 +50,11 @@ Rectangle {
                 wrapMode: Text.WordWrap
             }
 
+            StorageAccessNotice {
+                Layout.topMargin: Mn.s5
+                Layout.fillWidth: true
+            }
+
             MnButton {
                 Layout.topMargin: Mn.s5
                 Layout.fillWidth: true

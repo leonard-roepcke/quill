@@ -1,9 +1,12 @@
 #pragma once
 
 #include "colormemory.h"
+#include "documentshare.h"
+#include "filebrowser.h"
 #include "gpuwindow.h"
 #include "inkcanvas.h"
 #include "platform.h"
+#include "storageaccess.h"
 #include "syncfolder.h"
 #include "tabsmodel.h"
 #include <QQmlApplicationEngine>
@@ -16,6 +19,9 @@ struct HostedApp {
     Platform platform;
     SyncFolder sync_folder;
     ColorMemory color_memory;
+    StorageAccess storage;
+    DocumentShare document_share;
+    FileBrowser browser;
     QQmlApplicationEngine engine;
     QList<QQmlError> warnings;
     std::unique_ptr<QObject> root;
@@ -26,6 +32,7 @@ struct HostedApp {
         : platform(traits)
         , sync_folder(dir.filePath("settings.json"))
         , color_memory(dir.filePath("colors.json"))
+        , browser(BrowserPlaces { dir.path(), dir.filePath("browser.json"), { { "Documents", dir.path() } } })
     {
     }
 };

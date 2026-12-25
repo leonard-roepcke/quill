@@ -13,14 +13,21 @@
 #include "backend.h"
 #include "cli.h"
 #include "colormemory.h"
+#include "documentshare.h"
 #include "einkrender.h"
 #include "inkcanvas.h"
 #include "penoverlay.h"
 #include "platform.h"
-#include "portalfilepicker.h"
+#include "storageaccess.h"
 #include "syncfolder.h"
 #include "tabsmodel.h"
 #include "translator.h"
+#ifdef Q_OS_ANDROID
+#include "android/androidfilepicker.h"
+#include "android/androidservices.h"
+#else
+#include "portalfilepicker.h"
+#endif
 
 namespace {
 
@@ -65,6 +72,16 @@ void apply_platform_hints(const Platform& platform)
         QGuiApplication::styleHints()->setCursorFlashTime(0);
 }
 
+void restore_tabs_inplace(TabsModel* tabs, StorageAccess* storage)
+{
+    if (storage->granted()) {
+        tabs->restore_inplace();
+        return;
+    }
+    tabs->hold_session_inplace();
+    QObject::connect(storage, &StorageAccess::grantedChanged, tabs, &TabsModel::restore_inplace, Qt::SingleShotConnection);
+}
+
 int run_headless(int argc, char* argv[], const QStringList& arguments)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -89,15 +106,26 @@ int run_gui(int argc, char* argv[], const QString& file)
 
     Translator translator;
     app.installTranslator(&translator);
+#ifdef Q_OS_ANDROID
+    FileBrowser browser(android_places());
+    AndroidFilePicker picker(&browser);
+#else
     PortalFilePicker picker;
+#endif
+    StorageAccess storage;
+    DocumentShare document_share;
     SyncFolder sync_folder;
     ColorMemory color_memory;
     TabsModel tabs(&picker);
     tabs.set_sync_folder_inplace(&sync_folder);
     QObject::connect(&color_memory, &ColorMemory::saveFailed, &tabs, [&tabs](const QString& message) { tabs.current()->report(message); });
-    tabs.restore_inplace();
+    restore_tabs_inplace(&tabs, &storage);
     if (!file.isEmpty())
         tabs.open(file);
+
+#ifdef Q_OS_ANDROID
+    AndroidServices services(&tabs, &sync_folder, &storage);
+#endif
 
     const std::unique_ptr<PenOverlay> pen_overlay = make_pen_overlay();
     InkCanvas::set_shared_pen_overlay(pen_overlay.get());
@@ -115,6 +143,13 @@ int run_gui(int argc, char* argv[], const QString& file)
         [&engine, &tabs] { engine.rootContext()->setContextProperty("backend", tabs.current()); });
     engine.rootContext()->setContextProperty("syncFolder", &sync_folder);
     engine.rootContext()->setContextProperty("colorMemory", &color_memory);
+    engine.rootContext()->setContextProperty("storageAccess", &storage);
+    engine.rootContext()->setContextProperty("documentShare", &document_share);
+#ifdef Q_OS_ANDROID
+    engine.rootContext()->setContextProperty("fileBrowser", &browser);
+#else
+    engine.rootContext()->setContextProperty("fileBrowser", nullptr);
+#endif
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;

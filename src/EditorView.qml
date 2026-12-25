@@ -94,6 +94,10 @@ Item {
         if (!canvas.pasteImage())
             backend.report(qsTr("No image on the clipboard"))
     }
+    function insertImage(path) {
+        if (!canvas.insertImageFile(path))
+            backend.report(qsTr("Cannot insert this image"))
+    }
     function selectLasso() {
         if (tool === 3)
             lassoMode = 1 - lassoMode
@@ -129,6 +133,12 @@ Item {
             canvas.fitWidth()
             editor.insertTemplate = backend.store.pageTemplateAt(0)
         }
+    }
+
+    Connections {
+        target: fileBrowser
+        enabled: editor.visible
+        function onImageChosen(path) { editor.insertImage(path) }
     }
 
     Component.onCompleted: insertTemplate = backend.store.pageTemplateAt(0)

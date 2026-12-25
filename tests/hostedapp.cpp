@@ -17,6 +17,10 @@ std::unique_ptr<HostedApp> hosted_app(TabsModel& tabs, const QTemporaryDir& dir,
     context->setContextProperty("backend", tabs.current());
     context->setContextProperty("syncFolder", &app->sync_folder);
     context->setContextProperty("colorMemory", &app->color_memory);
+    context->setContextProperty("storageAccess", &app->storage);
+    context->setContextProperty("documentShare", &app->document_share);
+    QObject* browser = traits.touch_first ? &app->browser : nullptr;
+    context->setContextProperty("fileBrowser", browser);
     QObject::connect(&tabs, &TabsModel::currentChanged, &app->engine,
         [context, &tabs] { context->setContextProperty("backend", tabs.current()); });
     QQmlComponent component(&app->engine, QUrl("qrc:/Main.qml"));

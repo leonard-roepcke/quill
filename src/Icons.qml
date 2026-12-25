@@ -18,6 +18,7 @@ QtObject {
     readonly property string close: "M7 7 L17 17 M17 7 L7 17"
     readonly property string more: "M5 12 H5.01 M12 12 H12.01 M19 12 H19.01"
     readonly property string menu: "M5 7 H19 M5 12 H19 M5 17 H19"
+    readonly property string share: "M12 15 V4 M8 8 L12 4 L16 8 M6 11 V20 H18 V11"
     readonly property string sync: "M4 12 A8 8 0 0 1 18 7 M18 3 V7 H14 M20 12 A8 8 0 0 1 6 17 M6 21 V17 H10"
     readonly property string folder: "M3 7 V19 H21 V9 H12 L10 7 Z"
     readonly property string plus: "M12 5 V19 M5 12 H19"

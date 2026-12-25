@@ -316,6 +316,29 @@ void TouchTests::back_closes_popup_then_selection_then_document()
     QVERIFY(no_warnings(*app));
 }
 
+void TouchTests::back_closes_file_browser_first()
+{
+    QTemporaryDir dir;
+    TabsModel tabs(nullptr, paths_in(dir), {});
+    QVERIFY(tabs.open(write_pages(dir, "a.quill", 1)));
+    auto app = hosted_app(tabs, dir, tablet, QSize(460, 930));
+    QVERIFY2(app->gpu, qPrintable(app->error));
+    QVERIFY(press(*app, "More"));
+    QVERIFY(press(*app, "Insert image"));
+    QVERIFY(app->browser.active());
+    app->browser.cancel();
+    app->browser.save_notebook_inplace(dir.path(), "a.quill");
+    app->browser.save();
+    QVERIFY(app->browser.overwriting());
+    QTest::keyClick(&app->gpu->window, Qt::Key_Back);
+    QVERIFY(!app->browser.overwriting() && app->browser.active());
+    QCOMPARE(target_problems(*app), QStringList());
+    QTest::keyClick(&app->gpu->window, Qt::Key_Back);
+    QVERIFY(!app->browser.active());
+    QVERIFY(tabs.current()->has_document());
+    QVERIFY(no_warnings(*app));
+}
+
 void TouchTests::page_buttons_jump_between_pages()
 {
     QTemporaryDir dir;

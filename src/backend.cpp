@@ -2,6 +2,7 @@
 
 #include "exporter.h"
 #include "storage.h"
+#include "systemfiles.h"
 #include <QDateTime>
 #include <QFileInfo>
 #include <QUrl>
@@ -165,6 +166,17 @@ bool Backend::open(const QString& path_or_url)
     return true;
 }
 
+bool Backend::reload_inplace()
+{
+    if (!m_has_document || m_store.dirty())
+        return false;
+    auto document = load_document(m_document_path);
+    if (!document)
+        return false;
+    m_store.reset_inplace(std::move(*document));
+    return true;
+}
+
 bool Backend::newNotebook(int page_template)
 {
     if (!m_picker) {
@@ -226,6 +238,7 @@ void Backend::finish_export_inplace()
         emit exportFailed(*error);
         return;
     }
+    announce_written_file(m_export_path);
     report(tr("Exported to %1").arg(QFileInfo(m_export_path).fileName()));
     emit exported(m_export_path);
 }

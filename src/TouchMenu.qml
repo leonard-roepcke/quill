@@ -70,8 +70,15 @@ BarButton {
                 MenuRow {
                     Layout.fillWidth: true
                     text: qsTr("Paste image")
-                    iconPath: Icons.image
+                    iconPath: Icons.duplicate
                     onClicked: popup.run(() => button.editor.paste())
+                }
+                MenuRow {
+                    Layout.fillWidth: true
+                    visible: fileBrowser !== null
+                    text: qsTr("Insert image")
+                    iconPath: Icons.image
+                    onClicked: popup.run(() => fileBrowser.chooseImage())
                 }
                 MenuRow {
                     Layout.fillWidth: true
@@ -79,6 +86,14 @@ BarButton {
                     iconPath: Icons.exportPdf
                     enabled: !backend.exporting
                     onClicked: popup.run(() => backend.exportPdf())
+                }
+                MenuRow {
+                    Layout.fillWidth: true
+                    visible: documentShare.available
+                    text: qsTr("Share PDF")
+                    iconPath: Icons.share
+                    enabled: !backend.exporting
+                    onClicked: popup.run(() => documentShare.exportAndShare(backend))
                 }
                 MenuLine {}
                 SyncIndicator {

@@ -143,6 +143,15 @@ ApplicationWindow {
             message: backend.statusMessage
         }
 
+        Loader {
+            readonly property bool wanted: fileBrowser !== null && fileBrowser.active
+            anchors.fill: parent
+            z: 10
+            active: false
+            onWantedChanged: active = active || wanted
+            sourceComponent: FileBrowser {}
+        }
+
         HelpLoader {
             shown: win.helpVisible && (win.helpKeys || !Mn.touch)
             sourceComponent: ShortcutOverlay {

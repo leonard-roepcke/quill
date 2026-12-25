@@ -66,6 +66,7 @@ public:
     Backend* current() const;
     Session session() const;
     void restore_inplace();
+    void hold_session_inplace();
     void set_sync_folder_inplace(SyncFolder* sync_folder);
 
     Q_INVOKABLE int newTab();
@@ -89,6 +90,7 @@ private:
     int index_of(const Backend* backend) const;
     int index_of_key(const QString& key, const Backend* except) const;
     void append_tab_inplace();
+    void reload_inplace(const QStringList& paths);
     void attach_sync_inplace(Backend* backend);
     void remove_tab_inplace(int index);
     void document_changed_inplace(Backend* backend);
@@ -105,5 +107,6 @@ private:
     std::vector<Tab> m_tabs;
     int m_current = 0;
     bool m_restoring = false;
+    bool m_session_held = false;
     QTimer m_save_timer;
 };
